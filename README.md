@@ -69,14 +69,13 @@ Every email is validated using DKIM, SPF, DMARC, ARC (and COMPAUTH)
 
 ## Installation
 
-Packaged as DEB, RPM packages and AppImage. Go to https://github.com/nekromoff/mailove/releases (open assets) to download.
-AUR package available for Arch via: `yay -S mailove-git`
+This fork builds one native `.deb` per architecture for Debian 13 (Trixie) and Devuan 6 (Excalibur). Download packages and checksums from https://github.com/Pitriss/mailove-deb13/releases. AMD64 is required; ARM64 is experimental. The original project https://github.com/nekromoff/mailove is an upstream reference only.
 
 ## Technology
 
 | Layer | Choice |
 |---|---|
-| Language / toolkit | C++20, Qt 6.11 (QML/Quick) |
+| Language / toolkit | C++20, Qt 6.8 (QML/Quick on Debian 13 / Devuan 6) |
 | UI framework | KDE Kirigami 6 + Kirigami Addons |
 | IMAP | KPim6 KIMAP (async KJobs, no Akonadi) |
 | MIME parsing/building | KPim6 KMime |
@@ -94,14 +93,16 @@ Computer-assisted development was used in the process.
 
 ## Building
 
-Debian / Ubuntu / KDE neon / KDE Linux and similar:
+Debian 13 / Devuan 6:
 
 ```bash
-sudo apt install cmake ninja-build extra-cmake-modules qt6-webengine-dev \
-  kf6-kmime-dev kpim6-kimap-dev kpim6-ksmtp-dev qtkeychain-qt6-dev \
-  qt6-base-dev qt6-declarative-dev kf6-kirigami-dev \
-  libgpgmepp-dev libqgpgmeqt6-dev libzstd-dev libsqlite3-dev
+sudo apt-get update
+sudo bash packaging/install-deb13-deps.sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMAILOVE_REQUIRE_OPENPGP=ON
+cmake --build build --parallel 2 --target package-deb
 ```
+
+See [Debian/Devuan packaging](packaging/README.md) for CI, versioning and installation.
 
 Fedora:
 

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: (c) 2026 Daniel Duris, dusoft@staznosti.sk
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+#include "mailove_pim_compat.h"
+
 #include "mailclient.h"
 
 #include "advancedconfig.h"
@@ -2143,7 +2145,7 @@ std::shared_ptr<KMime::Message> MailClient::composeMessage(
             // draft must not do.
             auto literal = std::make_unique<KMime::Headers::Generic>(headerName);
             literal->fromUnicodeString(raw);
-            msg->setHeader(std::move(literal));
+            MailovePimCompat::setHeader(msg, std::move(literal));
             return out;
         }
         // The header parse is the one that gets used, because unlike the raw
@@ -2198,7 +2200,7 @@ std::shared_ptr<KMime::Message> MailClient::composeMessage(
     if (!m_acct.organization.isEmpty()) {
         auto org = std::make_unique<KMime::Headers::Generic>("Organization");
         org->fromUnicodeString(m_acct.organization);
-        msg->setHeader(std::move(org));
+        MailovePimCompat::setHeader(msg, std::move(org));
     }
     msg->subject()->fromUnicodeString(cleanSubject);
     msg->date()->setDateTime(QDateTime::currentDateTime());
@@ -2308,8 +2310,8 @@ std::shared_ptr<KMime::Message> MailClient::composeMessage(
     auto fillAlternative = [&](KMime::Content *into) {
         into->contentType()->setMimeType("multipart/alternative");
         into->contentType()->setBoundary(KMime::multiPartBoundary());
-        into->appendContent(makeTextPart());
-        into->appendContent(makeHtmlPart());
+        MailovePimCompat::appendContent(into, makeTextPart());
+        MailovePimCompat::appendContent(into, makeHtmlPart());
     };
     // multipart/related is what makes a cid: reference resolvable: the body and
     // the images it points at, in one part that says they belong together.
@@ -2318,12 +2320,12 @@ std::shared_ptr<KMime::Message> MailClient::composeMessage(
         into->contentType()->setBoundary(KMime::multiPartBoundary());
         // RFC 2387: which of the parts inside is the document. Without it a
         // client has to guess, and some guess the first image.
-        into->contentType()->setParameter("type", QStringLiteral("multipart/alternative"));
+        into->contentType()->setParameter(QByteArrayLiteral("type"), QStringLiteral("multipart/alternative"));
         auto alternative = std::make_unique<KMime::Content>();
         fillAlternative(alternative.get());
-        into->appendContent(std::move(alternative));
+        MailovePimCompat::appendContent(into, std::move(alternative));
         for (const ImagePart &image : imageParts)
-            into->appendContent(makeImagePart(image, true));
+            MailovePimCompat::appendContent(into, makeImagePart(image, true));
     };
 
     // Only an HTML body can reference an image; a plain-text account sends
@@ -2344,15 +2346,15 @@ std::shared_ptr<KMime::Message> MailClient::composeMessage(
         if (related) {
             auto body = std::make_unique<KMime::Content>();
             fillRelated(body.get());
-            msg->appendContent(std::move(body));
+            MailovePimCompat::appendContent(msg, std::move(body));
         } else if (m_acct.htmlMail) {
             auto alternative = std::make_unique<KMime::Content>();
             fillAlternative(alternative.get());
-            msg->appendContent(std::move(alternative));
+            MailovePimCompat::appendContent(msg, std::move(alternative));
         } else {
-            msg->appendContent(makeTextPart());
+            MailovePimCompat::appendContent(msg, makeTextPart());
             for (const ImagePart &image : imageParts)
-                msg->appendContent(makeImagePart(image, false));
+                MailovePimCompat::appendContent(msg, makeImagePart(image, false));
         }
     } else if (related) {
         // Nothing attached: the body and its images are the whole message, so
@@ -2386,7 +2388,7 @@ std::shared_ptr<KMime::Message> MailClient::composeMessage(
             part->contentDisposition()->setFilename(name);
             part->contentTransferEncoding()->setEncoding(KMime::Headers::CEbase64);
             part->setBody(file.readAll());
-            msg->appendContent(std::move(part));
+            MailovePimCompat::appendContent(msg, std::move(part));
         }
     }
     msg->assemble();
@@ -2444,7 +2446,7 @@ void MailClient::applyOutgoingCrypto(const std::shared_ptr<KMime::Message> &msg,
                                      std::function<void(const QByteArray &)> done,
                                      std::function<void()> signCancelled)
 {
-    const QByteArray plain = msg->encodedContent(KMime::NewlineType::CRLF);
+    const QByteArray plain = MailovePimCompat::encodedCrlf(msg);
     if (!sign && !encrypt) {
         done(plain);
         return;
@@ -3250,7 +3252,7 @@ QString restoreDraftImages(QString html, KMime::Content *root)
             QFile file(path);
             if (!file.open(QIODevice::WriteOnly))
                 continue;
-            file.write(part->decodedBody());
+            file.write(MailovePimCompat::decodedBody(part));
             file.close();
             url = QUrl::fromLocalFile(path).toString();
             written.insert(cid, url);

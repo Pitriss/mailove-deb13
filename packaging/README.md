@@ -5,11 +5,12 @@
 CPack is configured in the top-level `CMakeLists.txt`:
 
 ```sh
-cmake -B build -S . && cmake --build build --target package-deb
+cmake -B build -S . -G Ninja -DMAILOVE_REQUIRE_OPENPGP=ON
+cmake --build build --target package-deb
 ```
 
-That leaves `mailove_<version>_<arch>.deb` — the version being the one in
-`project()` — in the **project root**, not inside the build tree, and removes
+That leaves `mailove_<version>-1_<arch>.deb` in the **project root**,
+not inside the build tree, and removes
 CPack's staging directory afterwards. Each generator stages in its own
 directory (`build/cpack-deb`, `build/cpack-rpm`) so that `--target packages`,
 which runs the .deb and .rpm steps in parallel, can't have one wipe the
@@ -39,8 +40,26 @@ Debian has no `License` control field — the author and licence live elsewhere:
 | `/usr/share/man/man1/mailove.1.gz` | `packaging/mailove.1` |
 | Software-centre "developer" | `<developer>` in the AppStream metainfo |
 
-Bumping the version means editing `project(mailove VERSION …)` **and** adding a
-`packaging/changelog` entry plus a `<release>` line in the metainfo.
+GitHub Actions builds native AMD64 and experimental ARM64 in separate Debian
+13 containers only when a `v*` tag is pushed. Branch pushes, pull requests
+and manual dispatch do not trigger builds. A successful AMD64 tag build
+publishes the GitHub Release. ARM64 is independent:
+its package is appended only after its own successful build and installation
+smoke test, and it cannot delay or prevent AMD64 publication.
+
+Release tags have the form `vX.Y.Z` or `vX.Y.Z.N`. The tag supplies the CMake
+version; the Debian revision is `1`, e.g. `v3.9.0.1` produces
+`mailove_3.9.0.1-1_amd64.deb`. The fourth component can be incremented for
+fork-specific releases. For a new upstream version, update the CMake default,
+upstream changelog and metainfo. CMake generates the Debian changelog header.
+
+Each package has its architecture-specific `SHA256SUMS-amd64` or
+`SHA256SUMS-arm64` file. Install the same matching-architecture package on
+Debian 13 or Devuan 6 with `sudo apt-get install ./mailove_<version>-1_<arch>.deb`.
+The workflow tests installation and GUI startup in a clean Debian container;
+Devuan compatibility uses the same native libraries, without systemd services.
+The original project remains credited; this fork uses its own release endpoint.
+QtWebEngine sandbox disabling is limited to disposable CI test containers.
 
 The package is lintian-clean; check after changes with:
 

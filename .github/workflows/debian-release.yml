@@ -1,0 +1,117 @@
+name: Debian 13 / Devuan 6 packages
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  amd64:
+    name: amd64 (required)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native Trixie build, tests and package
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          docker run --rm --shm-size=1g -v "$GITHUB_WORKSPACE:/src" -w /src \
+            -e REF -e SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" debian:trixie \
+            bash -euc 'apt-get update; bash packaging/install-deb13-deps.sh; apt-get install -y --no-install-recommends xvfb xauth dbus-x11 fonts-dejavu-core; bash packaging/ci-deb13.sh amd64 "$REF"'
+      - name: Verify install and QML startup in a clean Trixie container
+        run: |
+          docker run --rm --shm-size=1g -v "$GITHUB_WORKSPACE/dist:/packages:ro" debian:trixie \
+            bash -euc 'apt-get update; apt-get install -y --no-install-recommends /packages/*.deb xvfb xauth dbus-x11 fonts-dejavu-core; useradd -m smoke; runuser -u smoke -- env QT_QUICK_BACKEND=software QTWEBENGINE_DISABLE_SANDBOX=1 timeout --kill-after=10s 90s dbus-run-session -- xvfb-run -a mailove --smoke-test'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mailove-amd64
+          path: |
+            dist/*.deb
+            dist/SHA256SUMS-amd64
+          if-no-files-found: error
+
+  arm64:
+    name: arm64 (experimental)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    continue-on-error: true
+    outputs:
+      ready: ${{ steps.ready.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native Trixie build, tests and package
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          docker run --rm --shm-size=1g -v "$GITHUB_WORKSPACE:/src" -w /src \
+            -e REF -e SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" debian:trixie \
+            bash -euc 'apt-get update; bash packaging/install-deb13-deps.sh; apt-get install -y --no-install-recommends xvfb xauth dbus-x11 fonts-dejavu-core; bash packaging/ci-deb13.sh arm64 "$REF"'
+      - name: Verify install and QML startup in a clean Trixie container
+        run: |
+          docker run --rm --shm-size=1g -v "$GITHUB_WORKSPACE/dist:/packages:ro" debian:trixie \
+            bash -euc 'apt-get update; apt-get install -y --no-install-recommends /packages/*.deb xvfb xauth dbus-x11 fonts-dejavu-core; useradd -m smoke; runuser -u smoke -- env QT_QUICK_BACKEND=software QTWEBENGINE_DISABLE_SANDBOX=1 timeout --kill-after=10s 90s dbus-run-session -- xvfb-run -a mailove --smoke-test'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mailove-arm64
+          path: |
+            dist/*.deb
+            dist/SHA256SUMS-arm64
+          if-no-files-found: error
+      - id: ready
+        run: echo 'ready=true' >> "$GITHUB_OUTPUT"
+
+  release-amd64:
+    name: Publish required amd64 package
+    needs: amd64
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mailove-amd64
+          path: dist
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS-amd64)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.deb dist/SHA256SUMS-amd64 --clobber
+          else
+            gh release create "$TAG" dist/*.deb dist/SHA256SUMS-amd64 --verify-tag \
+              --title "Mailove $TAG (Debian 13 / Devuan 6)" \
+              --notes 'Native Debian 13 / Devuan 6 package. AMD64 is required; ARM64 is experimental and may be added independently after this release is published. Verify each package with the corresponding SHA256SUMS file.'
+          fi
+
+  release-arm64:
+    name: Append experimental arm64 package
+    needs: [arm64, release-amd64]
+    if: always() && !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.release-amd64.result == 'success' && needs.arm64.outputs.ready == 'true'
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mailove-arm64
+          path: dist
+      - name: Upload optional ARM64 assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS-arm64)
+          gh release upload "$TAG" dist/*.deb dist/SHA256SUMS-arm64 --clobber

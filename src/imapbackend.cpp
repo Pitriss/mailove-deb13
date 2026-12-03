@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: (c) 2026 Daniel Duris, dusoft@staznosti.sk
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+#include "mailove_pim_compat.h"
+
 #include "imapbackend.h"
 
 #include "advancedconfig.h"
@@ -1211,7 +1213,7 @@ void ImapBackend::runHeaderFetch(KIMAP::Session *session, const QString &folder,
                     // re-parsed: re-parsing one loses fidelity, and everything
                     // derived from a header is the same work whichever protocol
                     // delivered it.
-                    h.message = m.message;
+                    h.message = MailovePimCompat::toStdShared(m.message);
                     h.size = m.size;
                     for (const QByteArray &flag : m.flags) {
                         if (flag.compare("\\Seen", Qt::CaseInsensitive) == 0)

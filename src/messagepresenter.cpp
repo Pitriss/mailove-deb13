@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: (c) 2026 Daniel Duris, dusoft@staznosti.sk
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+#include "mailove_pim_compat.h"
+
 #include "messagepresenter.h"
 
 #include "advancedconfig.h"
@@ -80,7 +82,7 @@ void MessagePresenter::collectAttachments(MessageContext *ctx, KMime::Content *r
         ctx->m_attachmentParts.append(part);
         ctx->m_attachments.append(QVariantMap{
             {QStringLiteral("name"), name},
-            {QStringLiteral("sizeText"), QLocale().formattedDataSize(part->decodedBody().size())},
+            {QStringLiteral("sizeText"), QLocale().formattedDataSize(MailovePimCompat::decodedBody(part).size())},
         });
     }
 }
@@ -163,7 +165,7 @@ void MessagePresenter::registerInlineParts(quint64 slot, KMime::Content *root)
     if (const auto *cid = std::as_const(*root).contentID(); cid && !cid->identifier().isEmpty()) {
         const auto *ct = std::as_const(*root).contentType();
         m_handler->setInlinePart(slot, QString::fromLatin1(cid->identifier()),
-                                 ct ? ct->mimeType() : QByteArray(), root->decodedBody());
+                                 ct ? ct->mimeType() : QByteArray(), MailovePimCompat::decodedBody(root));
     }
     const auto children = root->contents();
     for (KMime::Content *child : children)
@@ -296,7 +298,7 @@ bool MessagePresenter::writeAttachment(const MessageContext *ctx, int index, con
         Q_EMIT errorOccurred(tr("Could not write %1: %2").arg(path, file.errorString()));
         return false;
     }
-    file.write(ctx->m_attachmentParts.at(index)->decodedBody());
+    file.write(MailovePimCompat::decodedBody(ctx->m_attachmentParts.at(index)));
     return true;
 }
 
@@ -464,7 +466,7 @@ void MessagePresenter::findAttachedKey(MessageContext *ctx, KMime::Content *root
         if (!declared && !looksLikeKey)
             continue;
 
-        const QByteArray body = part->decodedBody();
+        const QByteArray body = MailovePimCompat::decodedBody(part);
         // A signature file also ends in .asc, and importing one does nothing;
         // only a key block is offered.
         if (!body.contains("BEGIN PGP PUBLIC KEY BLOCK") && !declared)
@@ -522,7 +524,7 @@ void MessagePresenter::applyBodyParts(MessageContext *ctx, KMime::Message *root,
     if (!opaque) {
         if (KMime::Content *cal = MimeUtils::findCalendarPart(root)) {
             const MimeUtils::CalendarInvite invite =
-                MimeUtils::parseCalendarInvite(cal->decodedBody());
+                MimeUtils::parseCalendarInvite(MailovePimCompat::decodedBody(cal));
             if (invite.valid) {
                 const QString card = MimeUtils::calendarInviteHtml(invite);
                 ctx->m_htmlBody = MimeUtils::htmlIsBlank(ctx->m_htmlBody)

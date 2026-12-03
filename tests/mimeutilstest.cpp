@@ -19,6 +19,8 @@
 ///
 /// Exit 0 = all checks passed.
 
+#include "../src/mailove_pim_compat.h"
+
 #include "mimeutils.h"
 
 #include "attachmentstore.h"
@@ -340,7 +342,7 @@ int main(int argc, char **argv)
     check(attachments.size() == 2, "both attachments are present after the restore");
     bool bigBack = false, smallBack = false;
     for (KMime::Content *part : attachments) {
-        const QByteArray body = part->decodedBody();
+        const QByteArray body = MailovePimCompat::decodedBody(part);
         if (body == big)
             bigBack = true;
         if (body == small)
@@ -846,7 +848,7 @@ int main(int argc, char **argv)
         check(!MimeUtils::htmlIsBlank(QStringLiteral("<img src=\"cid:x\">")),
               "nor a page that is only a picture");
 
-        const MimeUtils::CalendarInvite inv = MimeUtils::parseCalendarInvite(cal ? cal->decodedBody() : ics);
+        const MimeUtils::CalendarInvite inv = MimeUtils::parseCalendarInvite(cal ? MailovePimCompat::decodedBody(cal) : ics);
         check(inv.valid && inv.method == QLatin1String("REQUEST"), "VEVENT + METHOD read");
         check(inv.summary == QStringLiteral("stretnutie <b>Hotels</b>"), "summary read verbatim");
         check(inv.location == QStringLiteral("PARTNERS, Main square 7, Bratislava, 2nd Floor meeting room"),

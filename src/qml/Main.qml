@@ -2595,7 +2595,7 @@ Kirigami.ApplicationWindow {
                                     // two shortcuts on one sequence and Qt activates
                                     // neither. Ctrl+F searches inside the open message;
                                     // Ctrl+Shift+F searches the mailbox.
-                                    focusSequences: ["Ctrl+Shift+F"]
+                                    focusSequence: "Ctrl+Shift+F"
                                     function startSearch() {
                                         // Search results read from the top. Left alone, the
                                         // remapping that keeps the cursor on its message

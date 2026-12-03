@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: (c) 2026 Daniel Duris, dusoft@staznosti.sk
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+#include "mailove_pim_compat.h"
+
 #include "pgpmime.h"
 
 #include <KMime/Content>
@@ -66,7 +68,7 @@ bool hasNestedOpenPgp(KMime::Content *root)
         if (type == "multipart/encrypted" || type == "application/pgp-encrypted")
             return true;
         if (type == "text/plain"
-            && !wholeArmoredBlock(child->decodedBody()).isEmpty())
+            && !wholeArmoredBlock(MailovePimCompat::decodedBody(child)).isEmpty())
             return true;
         if (hasNestedOpenPgp(child))
             return true;
@@ -127,9 +129,9 @@ bool carriesVisibleContent(KMime::Content *c)
         return false; // a container; its leaves are judged on their own
     const QByteArray type = mimeTypeOf(c);
     if (type == "text/html")
-        return !visibleHtmlText(c->decodedBody()).isEmpty();
+        return !visibleHtmlText(MailovePimCompat::decodedBody(c)).isEmpty();
     if (type.startsWith("text/"))
-        return !c->decodedBody().trimmed().isEmpty();
+        return !MailovePimCompat::decodedBody(c).trimmed().isEmpty();
     // Anything else — an attachment, an image — is content beside the
     // encrypted part, and showing it under an "encrypted" badge is exactly the
     // mixing this guards against.
@@ -149,7 +151,7 @@ void collectArmoredParts(KMime::Content *root, QList<KMime::Content *> &out)
 {
     const auto children = root->contents();
     if (children.isEmpty()) {
-        if (!wholeArmoredBlock(root->decodedBody()).isEmpty())
+        if (!wholeArmoredBlock(MailovePimCompat::decodedBody(root)).isEmpty())
             out.append(root);
         return;
     }
@@ -223,7 +225,7 @@ Structure classify(KMime::Content *root)
 
     // Legacy inline PGP. Receive-only: mailove never produces it.
     if (type == "text/plain" || type.isEmpty()) {
-        const QByteArray body = root->decodedBody();
+        const QByteArray body = MailovePimCompat::decodedBody(root);
         const QByteArray block = wholeArmoredBlock(body);
         if (!block.isEmpty()) {
             out.kind = Kind::InlineEncrypted;
@@ -264,7 +266,7 @@ Structure classify(KMime::Content *root)
             collectArmoredParts(root, armored);
             if (armored.size() == 1 && nothingVisibleBeside(root, armored.first())) {
                 out.kind = Kind::InlineEncrypted;
-                out.inlineBlock = wholeArmoredBlock(armored.first()->decodedBody());
+                out.inlineBlock = wholeArmoredBlock(MailovePimCompat::decodedBody(armored.first()));
                 return out;
             }
             if (!armored.isEmpty()) {
@@ -286,7 +288,7 @@ QByteArray ciphertext(const Structure &s)
 {
     switch (s.kind) {
     case Kind::Encrypted:
-        return s.cipherPart ? s.cipherPart->decodedBody() : QByteArray();
+        return s.cipherPart ? MailovePimCompat::decodedBody(s.cipherPart) : QByteArray();
     case Kind::InlineEncrypted:
         return s.inlineBlock;
     default:
@@ -377,7 +379,7 @@ QByteArray signature(const Structure &s)
 {
     if (s.kind != Kind::Signed || !s.signaturePart)
         return {};
-    return s.signaturePart->decodedBody();
+    return MailovePimCompat::decodedBody(s.signaturePart);
 }
 
 namespace

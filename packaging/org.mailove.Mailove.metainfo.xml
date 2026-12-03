@@ -17,8 +17,8 @@
   <developer id="sk.staznosti">
     <name>Daniel Duris</name>
   </developer>
-  <url type="homepage">https://github.com/nekromoff/mailove</url>
-  <url type="bugtracker">https://github.com/nekromoff/mailove/issues</url>
+  <url type="homepage">https://github.com/Pitriss/mailove-deb13</url>
+  <url type="bugtracker">https://github.com/Pitriss/mailove-deb13/issues</url>
   <!-- Links the component to the Debian package. Without it Discover cannot
        match this metadata to the installed package and falls back to the
        control file, which has no author or licence field. -->

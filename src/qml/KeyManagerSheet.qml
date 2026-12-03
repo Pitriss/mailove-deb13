@@ -161,7 +161,7 @@ Window {
                 placeholderText: "Filter by name, address or fingerprint"
                 // Kirigami would otherwise claim Ctrl+F application-wide from
                 // inside this sheet, where the viewer's find bar already has it.
-                focusSequences: []
+                focusSequence: ""
                 onTextChanged: keyModel.searchText = text
             }
             QQC2.Button {

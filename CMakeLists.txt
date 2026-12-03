@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
-project(mailove VERSION 3.9.0 LANGUAGES CXX)
+set(MAILOVE_BUILD_VERSION "3.9.0" CACHE STRING "Mailove version (release tag without v)")
+project(mailove VERSION "${MAILOVE_BUILD_VERSION}" LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -47,6 +48,11 @@ if(MAILOVE_OPENPGP)
 else()
     set(MAILOVE_HAVE_OPENPGP OFF)
     message(STATUS "OpenPGP support disabled by MAILOVE_OPENPGP=OFF")
+endif()
+
+option(MAILOVE_REQUIRE_OPENPGP "Fail configuration if OpenPGP cannot be built" OFF)
+if(MAILOVE_REQUIRE_OPENPGP AND NOT MAILOVE_HAVE_OPENPGP)
+    message(FATAL_ERROR "OpenPGP support is required for this build")
 endif()
 
 qt_standard_project_setup(REQUIRES 6.5)
@@ -231,13 +237,18 @@ install(FILES packaging/org.mailove.Mailove.metainfo.xml
 # Debian has no "License" control field — the licence and copyright holder
 # belong in the DEP-5 copyright file under share/doc/<package>, alongside a
 # gzipped changelog (mandatory for a native package).
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/packaging/changelog" MAILOVE_UPSTREAM_CHANGELOG)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/packaging/changelog")
+string(TIMESTAMP MAILOVE_CHANGELOG_DATE "%a, %d %b %Y %H:%M:%S +0000" UTC)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/changelog.deb13"
+    "mailove (${PROJECT_VERSION}-1) trixie; urgency=medium\n\n  * Debian 13 / Devuan 6 compatible build.\n\n -- Mailove Debian fork <5106460+Pitriss@users.noreply.github.com>  ${MAILOVE_CHANGELOG_DATE}\n\n${MAILOVE_UPSTREAM_CHANGELOG}")
 add_custom_command(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/changelog.gz
     COMMAND ${CMAKE_COMMAND} -E copy
-            ${CMAKE_CURRENT_SOURCE_DIR}/packaging/changelog
+            ${CMAKE_CURRENT_BINARY_DIR}/changelog.deb13
             ${CMAKE_CURRENT_BINARY_DIR}/changelog
     COMMAND gzip -9nf ${CMAKE_CURRENT_BINARY_DIR}/changelog
-    DEPENDS packaging/changelog
+    DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/changelog.deb13
     COMMENT "Compressing Debian changelog"
     VERBATIM)
 add_custom_command(
@@ -261,7 +272,7 @@ install(FILES packaging/copyright
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/mailove)
 
 # Debian packaging: `cmake --build build --target package-deb`, which leaves
-# mailove_<version>_<arch>.deb in the project root (see the target below).
+# mailove_<version>-1_<arch>.deb in the project root (see the target below).
 # Shared-library Depends are computed by dpkg-shlibdeps; the extra Depends
 # below are runtime-only QML/data packages the linker can't see (QML modules
 # are loaded by name, the org.kde.desktop style is forced in main.cpp, and
@@ -271,7 +282,7 @@ set(CPACK_PACKAGE_NAME mailove)
 set(CPACK_PACKAGE_VENDOR "Daniel Duris")
 set(CPACK_PACKAGE_CONTACT "Daniel Duris <dusoft@staznosti.sk>")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "The fast KDE email client")
-set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "https://github.com/nekromoff/mailove")
+set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "https://github.com/Pitriss/mailove-deb13")
 set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "Mailove is an IMAP and JMAP mail client focused on speed and safe message viewing.
 It caches headers, bodies and the folder tree in SQLite for instant,
 offline-capable browsing and full-text search, and renders HTML mail in a
@@ -290,17 +301,30 @@ execute_process(COMMAND dpkg --print-architecture
 if(NOT MAILOVE_DEB_ARCH)
     set(MAILOVE_DEB_ARCH amd64)
 endif()
-set(CPACK_DEBIAN_FILE_NAME "mailove_${PROJECT_VERSION}_${MAILOVE_DEB_ARCH}.deb")
+# CPack default version drops the fourth component.
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_DEBIAN_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_DEBIAN_PACKAGE_RELEASE "1")
+set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "${MAILOVE_DEB_ARCH}")
+set(CPACK_DEBIAN_FILE_NAME "mailove_${PROJECT_VERSION}-${CPACK_DEBIAN_PACKAGE_RELEASE}_${MAILOVE_DEB_ARCH}.deb")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "\
 qml6-module-org-kde-kirigami, \
-qml6-module-org-kde-qqc2desktopstyle, \
+qml6-module-org-kde-desktop, \
 breeze-icon-theme, \
 qml6-module-qtcore, \
+qml6-module-qtqml, \
+qml6-module-qtqml-models, \
+qml6-module-qtqml-workerscript, \
+qml6-module-qtquick, \
+qml6-module-qtquick-window, \
 qml6-module-qtquick-controls, \
 qml6-module-qtquick-layouts, \
 qml6-module-qtquick-dialogs, \
-qml6-module-qtwebengine")
+qml6-module-qtwebengine, \
+libqt6sql6-sqlite, \
+libsasl2-modules, \
+libsasl2-modules-kdexoauth2")
 # Recommends, not Depends: without gnupg mailove runs exactly as before, with the
 # encryption settings hidden and PgpEngine saying why. Anyone who wants
 # OpenPGP wants gpg-agent's passphrase handling with it, which is why the agent
@@ -324,7 +348,7 @@ set(CPACK_RPM_FILE_NAME "mailove-${PROJECT_VERSION}-1.${MAILOVE_RPM_ARCH}.rpm")
 set(CPACK_RPM_PACKAGE_RELEASE 1)
 set(CPACK_RPM_PACKAGE_LICENSE "LGPL-3.0-or-later")
 set(CPACK_RPM_PACKAGE_GROUP "Applications/Internet")
-set(CPACK_RPM_PACKAGE_URL "https://github.com/nekromoff/mailove")
+set(CPACK_RPM_PACKAGE_URL "https://github.com/Pitriss/mailove-deb13")
 set(CPACK_RPM_PACKAGE_DESCRIPTION "${CPACK_DEBIAN_PACKAGE_DESCRIPTION}")
 set(CPACK_RPM_PACKAGE_AUTOREQ ON)
 # Dependencies through packaging/rpm-find-requires.sh, which is rpm's own
@@ -362,7 +386,7 @@ file(WRITE "${CMAKE_BINARY_DIR}/mailove-version.txt" "${PROJECT_VERSION}\n")
 # Every release artifact lands in the project root, named with its version, so
 # builds are never hunted for inside a build tree:
 #
-#   cmake --build build --target package-deb   → mailove_<version>_<arch>.deb
+#   cmake --build build --target package-deb   → mailove_<version>-1_<arch>.deb
 #   cmake --build build --target package-rpm   → mailove-<version>-1.<arch>.rpm
 #   cmake --build build --target packages      → all three, via build-appimage.sh
 #

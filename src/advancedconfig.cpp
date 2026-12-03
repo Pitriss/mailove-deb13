@@ -532,12 +532,12 @@ const AdvancedConfig::Knob kSchema[] = {
      "seconds after launch and when Settings is opened. Sends nothing but the "
      "version already in the User-Agent. Off here means no request is ever made."},
     {"update/checkUrl", Type::String,
-     QStringLiteral("https://github.com/nekromoff/mailove/releases/latest"), {}, {},
+     QStringLiteral("https://github.com/Pitriss/mailove-deb13/releases/latest"), {}, {},
      Reload::Live,
      "Release endpoint the check sends HEAD to; the version is read from the "
      "redirect it answers with. https only — anything else is refused."},
     {"update/releaseUrl", Type::String,
-     QStringLiteral("https://github.com/nekromoff/mailove/releases/tag/%1"), {}, {},
+     QStringLiteral("https://github.com/Pitriss/mailove-deb13/releases/tag/v%1"), {}, {},
      Reload::Live,
      "Page the 'update available' marker opens, with %1 replaced by the version. "
      "Built here rather than taken from the response, so a tampered redirect "

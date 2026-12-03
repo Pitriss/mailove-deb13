@@ -17,6 +17,8 @@
  * must reproduce the second byte for byte.
  */
 
+#include "../src/mailove_pim_compat.h"
+
 #include "../src/jmapbackend.h"
 
 #include <KMime/Message>
@@ -110,13 +112,13 @@ static int runLive(const QString &host, const QString &token)
                                    << " size=" << header.size << " flags=["
                                    << header.flags.join(QLatin1Char(',')) << "]" << Qt::endl
                                    << "    subject: "
-                                   << (header.message && header.message->subject(KMime::DontCreate)
-                                           ? header.message->subject()->asUnicodeString()
+                                   << (header.message && std::as_const(*header.message).subject()
+                                           ? std::as_const(*header.message).subject()->asUnicodeString()
                                            : QStringLiteral("(none)"))
                                    << Qt::endl
                                    << "    from:    "
-                                   << (header.message && header.message->from(KMime::DontCreate)
-                                           ? header.message->from()->asUnicodeString()
+                                   << (header.message && std::as_const(*header.message).from()
+                                           ? std::as_const(*header.message).from()->asUnicodeString()
                                            : QStringLiteral("(none)"))
                                    << Qt::endl
                                    << "    head is " << (header.message

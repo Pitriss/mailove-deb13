@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: (c) 2026 Daniel Duris, dusoft@staznosti.sk
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+#include "mailove_pim_compat.h"
+
 #include "mimeutils.h"
 
 #include "attachmentstore.h"
@@ -72,7 +74,7 @@ QList<MailStore::PartRef> stripAttachments(KMime::Message *msg)
     walkParts(msg, QString(), [&lifted](KMime::Content *part, const QString &id) {
         if (!isAttachmentPart(part))
             return;
-        const QByteArray decoded = part->decodedBody();
+        const QByteArray decoded = MailovePimCompat::decodedBody(part);
         if (decoded.size() < AttachmentStore::externalizeThreshold())
             return; // small enough that a file of its own would cost more
         const AttachmentStore::Stored stored = AttachmentStore::put(decoded);
@@ -459,7 +461,7 @@ QString googleReactionEmoji(KMime::Content *part)
     if (!ct || ct->mimeType().toLower() != "text/vnd.google.email-reaction+json"
         || isAttachmentPart(part))
         return {};
-    const QJsonObject o = QJsonDocument::fromJson(part->decodedBody()).object();
+    const QJsonObject o = QJsonDocument::fromJson(MailovePimCompat::decodedBody(part)).object();
     const QJsonValue version = o.value(QLatin1String("version"));
     // An integer 1, as the format says: "1" the string and 1.5 are not it.
     if (!version.isDouble() || version.toDouble() != 1.0)
@@ -1058,7 +1060,7 @@ bool hasEncryptedArchive(KMime::Content *node)
         name = ct->name();
     if (!name.trimmed().toLower().endsWith(QLatin1String(".zip")))
         return false;
-    return zipIsEncrypted(node->decodedBody());
+    return zipIsEncrypted(MailovePimCompat::decodedBody(node));
 }
 
 bool verifyRoundTrip(const QByteArray &stub, const QList<MailStore::PartRef> &parts,
@@ -1079,7 +1081,7 @@ bool verifyRoundTrip(const QByteArray &stub, const QList<MailStore::PartRef> &pa
         const auto it = expect.constFind(id);
         if (it == expect.cend())
             return;
-        const qint64 got = part->decodedBody().size();
+        const qint64 got = MailovePimCompat::decodedBody(part).size();
         if (got != it.value()) {
             // Back, but not with the bytes we stored.
             *reason = QStringLiteral("part %1 came back %2 bytes, expected %3")

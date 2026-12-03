@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: LGPL-3.0-or-later
+# Native build and validation, in a disposable Debian 13 container.
+set -euo pipefail
+export LC_ALL=C
+umask 022
+fail() { echo "ERROR: $*" >&2; exit 1; }
+arch=${1:?architecture required}
+ref=${2:?Git ref required}
+case "$arch" in amd64|arm64) ;; *) fail "Unsupported architecture: $arch" ;; esac
+[[ $(dpkg --print-architecture) == "$arch" ]] || fail 'Wrong native architecture'
+[[ -f CMakeLists.txt && -f src/mailove_pim_compat.h ]] || fail 'Run from the ported project root'
+[[ "$ref" == refs/tags/* ]] || fail 'CI requires a release tag (refs/tags/vX.Y.Z or refs/tags/vX.Y.Z.N)'
+tag=${ref#refs/tags/}
+[[ $tag =~ ^v(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2,3}$ ]] || fail "Invalid release tag: $tag (use vX.Y.Z or vX.Y.Z.N)"
+args=(-S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMAILOVE_OPENPGP=ON -DMAILOVE_REQUIRE_OPENPGP=ON "-DMAILOVE_BUILD_VERSION=${tag#v}")
+cmake "${args[@]}"
+version=$(cat build/mailove-version.txt)
+[[ "$version" == "${tag#v}" ]] || fail 'CMake version does not match tag'
+cmake --build build --parallel "${JOBS:-2}"
+
+# Unit/regression tests are standalone upstream executables, not CTest tests.
+# Do not run network/live diagnostic tools (fidelitytool, spamtool, etc.).
+tests=(attachmenttest sanitizertest updatechecktest dkimtest rawfidelitytest
+       pgpmimetest securewipetest storetest bodywritertest migrationtest journaltest
+       outboxtest diagnosticslogtest settingsbackuptest uisettingstest
+       jmapsessiontest jmaprequesttest jmapbackendtest accountstoretest
+       mimeutilstest demomodetest advancedconfigtest spamheuristicstest)
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+export QT_QPA_PLATFORM=offscreen
+for test in "${tests[@]}"; do
+    bin="build/tests/$test"
+    [[ -x "$bin" ]] || bin="build/$test"
+    [[ -x "$bin" ]] || fail "Missing test executable: $test"
+    home="$work/$test"
+    install -d -m 700 "$home" "$home/runtime"
+    echo "==> $test"
+    env HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" \
+        XDG_CACHE_HOME="$home/cache" XDG_RUNTIME_DIR="$home/runtime" \
+        timeout --kill-after=10s 180s "$bin"
+done
+# QtWebEngine sandbox disabling is restricted to tests in this throwaway
+# container; never shipped in the application, package or desktop launcher.
+for test in viewertest cssegresstest; do
+    bin="build/tests/$test"
+    [[ -x "$bin" ]] || fail "Missing test executable: $test"
+    home="$work/$test"
+    install -d -m 700 "$home" "$home/runtime"
+    echo "==> $test"
+    env HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" \
+        XDG_CACHE_HOME="$home/cache" XDG_RUNTIME_DIR="$home/runtime" \
+        QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software QTWEBENGINE_DISABLE_SANDBOX=1 \
+        timeout --kill-after=10s 180s dbus-run-session -- xvfb-run -a "$bin"
+done
+cmake --build build --parallel "${JOBS:-2}" --target package-deb
+name="mailove_${version}-1_${arch}.deb"
+[[ -s "$name" ]] || fail "Missing package: $name"
+[[ $(dpkg-deb -f "$name" Package) == mailove ]] || fail 'Incorrect package name'
+[[ $(dpkg-deb -f "$name" Version) == "$version-1" ]] || fail 'Incorrect package version'
+[[ $(dpkg-deb -f "$name" Architecture) == "$arch" ]] || fail 'Incorrect package architecture'
+deps=$(dpkg-deb -f "$name" Depends)
+for dep in qml6-module-org-kde-desktop qml6-module-qtwebengine libqt6sql6-sqlite libsasl2-modules-kdexoauth2 libqt6core6 libc6; do
+    [[ "$deps" == *"$dep"* ]] || fail "Missing dependency: $dep"
+done
+[[ "$deps" != *qml6-module-org-kde-qqc2desktopstyle* ]] || fail 'Wrong QML style package'
+# Verify installed content, not just package metadata.
+contents=$(dpkg-deb --fsys-tarfile "$name" | tar -tf -)
+for path in usr/bin/mailove usr/share/applications/org.mailove.Mailove.desktop \
+    usr/share/icons/hicolor/scalable/apps/org.mailove.Mailove.svg \
+    usr/share/metainfo/org.mailove.Mailove.metainfo.xml \
+    usr/share/doc/mailove/changelog.gz usr/share/doc/mailove/copyright \
+    usr/share/man/man1/mailove.1.gz; do
+    grep -Fxq "./$path" <<< "$contents" || fail "Missing packaged file: $path"
+done
+install -d dist
+install -m 0644 "$name" "dist/$name"
+(cd dist && sha256sum "$name" > "SHA256SUMS-$arch")
+dpkg-deb -f "dist/$name" Package Version Architecture Depends

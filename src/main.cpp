@@ -563,6 +563,13 @@ int main(int argc, char *argv[])
                      Qt::QueuedConnection);
     qCDebug(logTrace, "boot: QML registration %lld ms", boot.restart());
     engine.loadFromModule("Mailove", "Main");
+    // CI-only startup probe; normal launches retain the original event loop.
+    if (app.arguments().contains(QStringLiteral("--smoke-test"))) {
+        if (engine.rootObjects().isEmpty())
+            QTimer::singleShot(0, &app, [] { QCoreApplication::exit(1); });
+        else
+            QTimer::singleShot(2000, &app, [] { QCoreApplication::exit(0); });
+    }
     qCDebug(logTrace, "boot: Main.qml %lld ms", boot.restart());
 
     rc = app.exec();
