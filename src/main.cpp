@@ -18,6 +18,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QtGlobal>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #include <qt6keychain/keychain.h>
 
@@ -525,6 +526,8 @@ int main(int argc, char *argv[])
     int rc = 0;
     {
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("mailoveQtRuntimeVersion"),
+                                             QString::fromLatin1(qVersion()));
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "Mail", &client);
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "Pgp", &pgp);
     // The advanced settings editor. A singleton instance rather than a type:

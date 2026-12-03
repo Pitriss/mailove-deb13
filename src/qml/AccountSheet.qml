@@ -2265,10 +2265,16 @@ Item {
                 width: aboutScroll.availableWidth
 
                 Kirigami.Separator {
-                    // Same source as the main-bar version label: whatever the
-                    // binary was built with.
-                    Kirigami.FormData.label: "Mailove v" + Qt.application.version
+                    Kirigami.FormData.label: "Mailove"
                     Kirigami.FormData.isSection: true
+                }
+                QQC2.Label {
+                    Kirigami.FormData.label: "Version:"
+                    text: Qt.application.version
+                }
+                QQC2.Label {
+                    Kirigami.FormData.label: "Qt version:"
+                    text: mailoveQtRuntimeVersion
                 }
                 QQC2.Label {
                     Kirigami.FormData.label: ""

@@ -1100,18 +1100,63 @@ Kirigami.ApplicationWindow {
         }
         titleDelegate: RowLayout {
             Layout.fillWidth: true
-            Kirigami.Heading {
-                text: "Mailove"
-                level: 2
+
+            QQC2.ToolButton {
+                text: "Compose"
+                display: QQC2.AbstractButton.IconOnly
+                icon.name: "mail-message-new"
+                enabled: Mail.hasAccount
+                onClicked: composeSheet().openNew()
+                QQC2.ToolTip.text: "Compose" + root.keyHint(uiSettings.shortcutCompose)
+                QQC2.ToolTip.visible: hovered
             }
-            // Version straight from QCoreApplication (main.cpp sets it from
-            // MAILOVE_VERSION), so it can never drift from the built binary.
-            QQC2.Label {
-                text: "v" + Qt.application.version
-                opacity: 0.7
-                font.pointSize: Kirigami.Theme.smallFont.pointSize
-                Layout.alignment: Qt.AlignBaseline
+            QQC2.ToolButton {
+                text: "Reconnect and refresh"
+                display: QQC2.AbstractButton.IconOnly
+                icon.name: "view-refresh"
+                enabled: Mail.hasAccount && !Mail.busy
+                onClicked: Mail.connectAccount()
+                QQC2.ToolTip.text: "Reconnect and refresh"
+                QQC2.ToolTip.visible: hovered
             }
+
+            Item { Layout.fillWidth: true }
+
+            QQC2.ToolButton {
+                text: "Settings"
+                display: QQC2.AbstractButton.IconOnly
+                icon.name: "settings-configure"
+                onClicked: {
+                    Updates.checkNow()
+                    accountSheet().open()
+                }
+                QQC2.ToolTip.text: "Settings"
+                QQC2.ToolTip.visible: hovered
+            }
+            QQC2.ToolButton {
+                text: "Activity log"
+                display: QQC2.AbstractButton.IconOnly
+                icon.name: "view-list-text"
+                onClicked: {
+                    const head = Mail.statusText.split("  ·  ")[0]
+                    if ((Mail.hasAccount || Mail.accountIsLocal) && head.length > 0)
+                        logSheet.openAt(head)
+                    else
+                        logSheet.open()
+                }
+                QQC2.ToolTip.text: "Activity log" + root.keyHint(uiSettings.shortcutLog)
+                QQC2.ToolTip.visible: hovered
+            }
+        }
+
+        // A Page footer stays visible below all of the mail/settings/message tabs.
+        // Keep the status contents separate from the icon-only header.
+        footer: QQC2.ToolBar {
+            position: QQC2.ToolBar.Footer
+            contentItem: activityStatusContents
+        }
+        property Item activityStatusContents: RowLayout {
+            spacing: Kirigami.Units.smallSpacing
             // Only ever visible once a strictly newer release came back and
             // parsed as a version — see updatecheck.cpp. A badge rather than
             // coloured text: themed foreground colours sit on a panel that is
@@ -1253,6 +1298,7 @@ Kirigami.ApplicationWindow {
             QQC2.Label {
                 id: statusLabel
                 Layout.fillWidth: true
+                Layout.minimumHeight: Kirigami.Units.gridUnit
                 // With no account there is no activity to report, so the
                 // status line would otherwise sit empty on every run until
                 // one is set up. Bold because it is the only prompt on screen.
@@ -1265,35 +1311,12 @@ Kirigami.ApplicationWindow {
                 font.bold: !Mail.hasAccount && !Mail.accountIsLocal
                 elide: Text.ElideRight
                 opacity: 0.8
-                // The label elides, so the older crumbs may be off-screen —
-                // right-click copies the full breadcrumb trail, and hovering
-                // shows whatever the width cut off.
-                //
-                // The crumb itself only when something *was* cut off: a
-                // tooltip that repeats a line already fully readable
-                // underneath it covers the line it is quoting. Same rule the
-                // envelope header fields follow (SelectableValue.overflowing).
-                //
-                // The pointer to the log always, which is what makes hovering
-                // here worth doing at all: this line is where a failure is
-                // announced, and it has room for one sentence about something
-                // the log has the whole story of.
-                //
-                // HoverToolTip, not the attached QQC2.ToolTip: the stock one
-                // centres itself over the item it belongs to, and this item is
-                // the full width of the window — so the tooltip appeared in
-                // the middle of the screen, nowhere near the pointer that
-                // asked for it.
+                // Show the full status only when it has been elided.
+                // Right-click still copies it; the toolbar button opens the log.
                 HoverHandler { id: statusHover }
                 HoverToolTip {
                     hover: statusHover
-                    readonly property string logHint:
-                        "Click to open the activity log on this line."
-                        + (uiSettings.shortcutLog !== ""
-                           ? " (" + uiSettings.shortcutLog + " opens the log)" : "")
-                    text: statusLabel.truncated
-                          ? statusLabel.text + "\n\n" + logHint
-                          : logHint
+                    text: statusLabel.truncated ? statusLabel.text : ""
                 }
                 TapHandler {
                     acceptedButtons: Qt.RightButton
@@ -1303,27 +1326,6 @@ Kirigami.ApplicationWindow {
                         Mail.copyToClipboard(Mail.statusText)
                         root.showPassiveNotification("Status copied", "short")
                     }
-                }
-                // Left click: the log, opened on the newest crumb. The
-                // trail is newest-first and joined with "  ·  " by
-                // MailClient::setStatus(), so the head is what the reader
-                // is looking at; each crumb was logged verbatim when it was
-                // set (mailove.status), which is how the log finds it.
-                TapHandler {
-                    acceptedButtons: Qt.LeftButton
-                    onTapped: {
-                        if (!Mail.hasAccount && !Mail.accountIsLocal)
-                            return
-                        const head = Mail.statusText.split("  ·  ")[0]
-                        if (head.length === 0)
-                            logSheet.open()
-                        else
-                            logSheet.openAt(head)
-                    }
-                }
-                HoverHandler {
-                    enabled: Mail.hasAccount || Mail.accountIsLocal
-                    cursorShape: Qt.PointingHandCursor
                 }
             }
             // The undo affordance for a send still inside its hold: large,
@@ -1388,36 +1390,9 @@ Kirigami.ApplicationWindow {
                                    + "every one still waiting is dropped"
                 QQC2.ToolTip.visible: hovered
             }
-            QQC2.ToolButton {
-                icon.name: "mail-message-new"
-                enabled: Mail.hasAccount
-                onClicked: composeSheet().openNew()
-                QQC2.ToolTip.text: "Compose"
-                QQC2.ToolTip.visible: hovered
-            }
-            QQC2.ToolButton {
-                icon.name: "view-refresh"
-                enabled: Mail.hasAccount && !Mail.busy
-                onClicked: Mail.connectAccount()
-                QQC2.ToolTip.text: "Reconnect and refresh"
-                QQC2.ToolTip.visible: hovered
-            }
-            QQC2.ToolButton {
-                icon.name: "settings-configure"
-                // Opening Settings is as good as asking whether this build is
-                // current, so the answer is refreshed while the sheet is up.
-                // Rate-limited in updatecheck.cpp; opening it repeatedly does
-                // not mean a request each time.
-                onClicked: {
-                    Updates.checkNow()
-                    accountSheet().open()
-                }
-                QQC2.ToolTip.text: "Settings"
-                QQC2.ToolTip.visible: hovered
-            }
         }
 
-        // Everything below the top row lives in a tab: the mail view is tab 0
+        // The central content lives in tabs: the mail view is tab 0
         // and is always there, and Compose, Settings and opened messages join
         // it as they are created. With nothing else open there is only the
         // mail tab, and the strip stays out of the way.
