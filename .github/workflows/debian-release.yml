@@ -4,6 +4,10 @@ on:
   push:
     tags: ['v*']
 
+defaults:
+  run:
+    shell: bash
+
 permissions:
   contents: read
 
@@ -12,17 +16,71 @@ jobs:
     name: amd64 (required)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Pull prepared Trixie image
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image=$(bash packaging/ci-image-ref.sh amd64)
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if ! docker pull "$image"; then
+            echo "::error::Cannot pull $image. Run Prepare Debian 13 build images on main and check GHCR access."
+            exit 1
+          fi
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = amd64
+          image_id=$(docker image inspect --format '{{.Id}}' "$image")
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          install -d "$RUNNER_TEMP/mailove-ccache"
+          echo "image_id=$image_id" >> "$GITHUB_OUTPUT"
+          echo "cache_name=mailove-ccache-amd64-${image_id#sha256:}" >> "$GITHUB_OUTPUT"
+      - name: Find compiler cache from an earlier release tag
+        id: cache_lookup
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_NAME: ${{ steps.image.outputs.cache_name }}
+        run: |
+          run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/artifacts" \
+            -f name="$CACHE_NAME" -F per_page=100 | \
+            jq -r --argjson current "$GITHUB_RUN_ID" --argjson repo "$GITHUB_REPOSITORY_ID" \
+              '[.artifacts[] | select(.expired == false and .workflow_run.id != $current and .workflow_run.head_repository_id == $repo and ((.workflow_run.head_branch // "") | test("^v[0-9]+(\\.[0-9]+){2,3}$")))] | sort_by(.created_at) | last | .workflow_run.id // empty')
+          if [[ "$run" =~ ^[0-9]+$ ]]; then
+            # Only trust artifacts produced by this tag-only release workflow.
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | \
+              jq -e '.event == "push" and .path == ".github/workflows/debian-release.yml"' >/dev/null; then
+              echo "run=$run" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - name: Restore compiler cache
+        if: steps.cache_lookup.outputs.run != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.image.outputs.cache_name }}
+          path: ${{ runner.temp }}/mailove-ccache
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.cache_lookup.outputs.run }}
       - name: Native Trixie build, tests and package
+        id: build
         env:
           REF: ${{ github.ref }}
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
         run: |
           docker run --rm --shm-size=1g -v "$GITHUB_WORKSPACE:/src" -w /src \
-            -e REF -e SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" debian:trixie \
-            bash -euc 'apt-get update; bash packaging/install-deb13-deps.sh; apt-get install -y --no-install-recommends xvfb xauth dbus-x11 fonts-dejavu-core; bash packaging/ci-deb13.sh amd64 "$REF"'
+            -v "$RUNNER_TEMP/mailove-ccache:/ccache" \
+            -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=512M -e CCACHE_COMPILERCHECK=content \
+            -e REF -e SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" "$IMAGE_ID" \
+            bash -euc 'bash packaging/ci-deb13.sh amd64 "$REF"'
       - name: Verify install and QML startup in a clean Trixie container
         run: |
           docker run --rm --shm-size=1g -v "$GITHUB_WORKSPACE/dist:/packages:ro" debian:trixie \
@@ -34,11 +92,33 @@ jobs:
             dist/*.deb
             dist/SHA256SUMS-amd64
           if-no-files-found: error
+      - name: Make compiler cache readable by the runner
+        id: cache_permissions
+        if: always() && !cancelled() && steps.image.outcome == 'success' && steps.build.outcome != 'skipped'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/mailove-ccache"
+      - name: Save compiler cache for future release tags
+        if: always() && !cancelled() && steps.cache_permissions.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.image.outputs.cache_name }}
+          path: ${{ runner.temp }}/mailove-ccache
+          compression-level: 0
+          retention-days: 30
+          overwrite: true
+          if-no-files-found: ignore
 
   arm64:
     name: arm64 (experimental)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+      actions: read
     continue-on-error: true
     outputs:
       ready: ${{ steps.ready.outputs.ready }}
@@ -46,13 +126,63 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Pull prepared Trixie image
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image=$(bash packaging/ci-image-ref.sh arm64)
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if ! docker pull "$image"; then
+            echo "::error::Cannot pull $image. Run Prepare Debian 13 build images on main and check GHCR access."
+            exit 1
+          fi
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = arm64
+          image_id=$(docker image inspect --format '{{.Id}}' "$image")
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          install -d "$RUNNER_TEMP/mailove-ccache"
+          echo "image_id=$image_id" >> "$GITHUB_OUTPUT"
+          echo "cache_name=mailove-ccache-arm64-${image_id#sha256:}" >> "$GITHUB_OUTPUT"
+      - name: Find compiler cache from an earlier release tag
+        id: cache_lookup
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_NAME: ${{ steps.image.outputs.cache_name }}
+        run: |
+          run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/artifacts" \
+            -f name="$CACHE_NAME" -F per_page=100 | \
+            jq -r --argjson current "$GITHUB_RUN_ID" --argjson repo "$GITHUB_REPOSITORY_ID" \
+              '[.artifacts[] | select(.expired == false and .workflow_run.id != $current and .workflow_run.head_repository_id == $repo and ((.workflow_run.head_branch // "") | test("^v[0-9]+(\\.[0-9]+){2,3}$")))] | sort_by(.created_at) | last | .workflow_run.id // empty')
+          if [[ "$run" =~ ^[0-9]+$ ]]; then
+            # Only trust artifacts produced by this tag-only release workflow.
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | \
+              jq -e '.event == "push" and .path == ".github/workflows/debian-release.yml"' >/dev/null; then
+              echo "run=$run" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - name: Restore compiler cache
+        if: steps.cache_lookup.outputs.run != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.image.outputs.cache_name }}
+          path: ${{ runner.temp }}/mailove-ccache
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.cache_lookup.outputs.run }}
       - name: Native Trixie build, tests and package
+        id: build
         env:
           REF: ${{ github.ref }}
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
         run: |
           docker run --rm --shm-size=1g -v "$GITHUB_WORKSPACE:/src" -w /src \
-            -e REF -e SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" debian:trixie \
-            bash -euc 'apt-get update; bash packaging/install-deb13-deps.sh; apt-get install -y --no-install-recommends xvfb xauth dbus-x11 fonts-dejavu-core; bash packaging/ci-deb13.sh arm64 "$REF"'
+            -v "$RUNNER_TEMP/mailove-ccache:/ccache" \
+            -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=512M -e CCACHE_COMPILERCHECK=content \
+            -e REF -e SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" "$IMAGE_ID" \
+            bash -euc 'bash packaging/ci-deb13.sh arm64 "$REF"'
       - name: Verify install and QML startup in a clean Trixie container
         run: |
           docker run --rm --shm-size=1g -v "$GITHUB_WORKSPACE/dist:/packages:ro" debian:trixie \
@@ -64,6 +194,24 @@ jobs:
             dist/*.deb
             dist/SHA256SUMS-arm64
           if-no-files-found: error
+      - name: Make compiler cache readable by the runner
+        id: cache_permissions
+        if: always() && !cancelled() && steps.image.outcome == 'success' && steps.build.outcome != 'skipped'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/mailove-ccache"
+      - name: Save compiler cache for future release tags
+        if: always() && !cancelled() && steps.cache_permissions.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.image.outputs.cache_name }}
+          path: ${{ runner.temp }}/mailove-ccache
+          compression-level: 0
+          retention-days: 30
+          overwrite: true
+          if-no-files-found: ignore
       - id: ready
         run: echo 'ready=true' >> "$GITHUB_OUTPUT"
 

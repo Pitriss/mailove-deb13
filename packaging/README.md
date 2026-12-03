@@ -40,12 +40,45 @@ Debian has no `License` control field — the author and licence live elsewhere:
 | `/usr/share/man/man1/mailove.1.gz` | `packaging/mailove.1` |
 | Software-centre "developer" | `<developer>` in the AppStream metainfo |
 
-GitHub Actions builds native AMD64 and experimental ARM64 in separate Debian
-13 containers only when a `v*` tag is pushed. Branch pushes, pull requests
-and manual dispatch do not trigger builds. A successful AMD64 tag build
-publishes the GitHub Release. ARM64 is independent:
-its package is appended only after its own successful build and installation
-smoke test, and it cannot delay or prevent AMD64 publication.
+### GitHub Actions and prepared build images
+
+The release workflow (`debian-release.yml`) builds Mailove **only** on a
+`v*` tag push. Branch pushes, pull requests and manual dispatch never build
+or release Mailove. AMD64 is required; experimental ARM64 has its own native
+runner and cannot delay or prevent AMD64 release publication.
+
+Build dependencies (including CPack's `file` and `dpkg-shlibdeps` tools),
+Qt/KDE libraries, test tools and ccache are installed once in native Debian
+13 images in GitHub Container Registry (GHCR). Run **Prepare Debian 13 build
+images** (`build-images.yml`) on `main` before the first release, whenever
+`packaging/Dockerfile.deb13` or `packaging/install-deb13-deps.sh` changes, and
+periodically for Debian security updates. It prepares images only; it never
+compiles Mailove or publishes a release. To run it from a configured GitHub CLI:
+
+```sh
+gh workflow run build-images.yml --repo Pitriss/mailove-deb13 --ref main
+```
+
+Image references contain the architecture and a hash of both build-image
+inputs. `packaging/ci-image-ref.sh` computes the same reference for image
+publication and release builds. The release workflow pulls and uses the
+local image ID; if the required image is unavailable, the build fails with
+an explicit instruction to prepare it, rather than reinstalling dependencies.
+The GHCR package is linked to this repository; a private package also works
+with the repository's Actions token (`packages: read` for release builds).
+
+The compiler cache is a separate, optional Actions artifact (maximum ccache
+size 512 MB; retention 30 days), keyed by architecture and exact build image
+ID. New release tags restore the most recent matching artifact from a prior
+trusted tag run. This deliberately does not use the branch/tag-scoped Actions
+cache, which cannot share entries across release tags. Missing or expired
+compiler caches and cache transfer errors do not prevent a release; compilation
+then proceeds normally. A refreshed build image gets a new cache namespace.
+
+A successful AMD64 build publishes the GitHub Release. ARM64 is appended only
+after its own successful build and clean installation smoke test. Both smoke
+tests still install the actual package in a fresh Debian 13 container, without
+preinstalled development dependencies, to verify its runtime dependencies.
 
 Release tags have the form `vX.Y.Z` or `vX.Y.Z.N`. The tag supplies the CMake
 version; the Debian revision is `1`, e.g. `v3.9.0.1` produces

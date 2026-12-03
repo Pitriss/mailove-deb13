@@ -10,7 +10,7 @@ case "${ID:-}:${VERSION_CODENAME:-}" in
     *) echo "Unsupported build distribution: ${ID:-unknown}:${VERSION_CODENAME:-unknown}" >&2; exit 1 ;;
 esac
 apt-get install -y --no-install-recommends \
-    build-essential cmake ninja-build extra-cmake-modules pkg-config dpkg-dev \
+    build-essential cmake ninja-build extra-cmake-modules pkg-config dpkg-dev file \
     qt6-base-dev qt6-declarative-dev qt6-webengine-dev \
     libkf6codecs-dev libkimap-dev libkmime-dev libksmtp-dev libkirigami-dev \
     qtkeychain-qt6-dev libsqlite3-dev libzstd-dev libssl-dev \

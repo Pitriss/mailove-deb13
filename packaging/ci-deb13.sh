@@ -10,14 +10,27 @@ ref=${2:?Git ref required}
 case "$arch" in amd64|arm64) ;; *) fail "Unsupported architecture: $arch" ;; esac
 [[ $(dpkg --print-architecture) == "$arch" ]] || fail 'Wrong native architecture'
 [[ -f CMakeLists.txt && -f src/mailove_pim_compat.h ]] || fail 'Run from the ported project root'
+# CPack needs both commands to compute shared-library dependencies.
+for tool in file dpkg-shlibdeps; do
+    command -v "$tool" >/dev/null || fail "Missing packaging tool: $tool (run packaging/install-deb13-deps.sh)"
+done
 [[ "$ref" == refs/tags/* ]] || fail 'CI requires a release tag (refs/tags/vX.Y.Z or refs/tags/vX.Y.Z.N)'
 tag=${ref#refs/tags/}
 [[ $tag =~ ^v(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2,3}$ ]] || fail "Invalid release tag: $tag (use vX.Y.Z or vX.Y.Z.N)"
 args=(-S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMAILOVE_OPENPGP=ON -DMAILOVE_REQUIRE_OPENPGP=ON "-DMAILOVE_BUILD_VERSION=${tag#v}")
+# CI supplies a persistent cache directory; local builds need not use ccache.
+if [[ -n ${CCACHE_DIR:-} ]]; then
+    command -v ccache >/dev/null || fail 'CCACHE_DIR set but ccache is missing'
+    args+=(-DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+    ccache --zero-stats
+fi
 cmake "${args[@]}"
 version=$(cat build/mailove-version.txt)
 [[ "$version" == "${tag#v}" ]] || fail 'CMake version does not match tag'
 cmake --build build --parallel "${JOBS:-2}"
+if [[ -n ${CCACHE_DIR:-} ]]; then
+    ccache --show-stats
+fi
 
 # Unit/regression tests are standalone upstream executables, not CTest tests.
 # Do not run network/live diagnostic tools (fidelitytool, spamtool, etc.).
