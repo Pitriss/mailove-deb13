@@ -59,6 +59,8 @@ qt_standard_project_setup(REQUIRES 6.5)
 
 qt_add_executable(mailove
     src/main.cpp
+    src/desktopintegration.cpp
+    src/desktopintegration.h
     src/advancedconfig.cpp
     src/advancedconfig.h
     src/demomode.cpp
@@ -192,10 +194,14 @@ qt_add_resources(mailove "about"
     PREFIX "/"
     FILES ABOUT.md
 )
+qt_add_resources(mailove "desktop_icon"
+    PREFIX "/"
+    FILES packaging/org.mailove.Mailove.svg
+)
 
 target_link_libraries(mailove PRIVATE
     Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Sql
-    # Widgets: for KDE's native, widget-based file pickers only (see main.cpp).
+    # Widgets: native file pickers, QStyle-based controls and system tray.
     Qt6::Widgets
     Qt6::WebEngineQuick
     KF6::Codecs
@@ -740,6 +746,13 @@ qt_add_executable(uisettingstest tests/uisettingstest.cpp
 target_include_directories(uisettingstest PRIVATE src)
 target_link_libraries(uisettingstest PRIVATE Qt6::Core Qt6::Qml)
 set_target_properties(uisettingstest PROPERTIES RUNTIME_OUTPUT_DIRECTORY tests)
+
+qt_add_executable(desktopintegrationtest tests/desktopintegrationtest.cpp
+    src/desktopintegration.cpp src/desktopintegration.h)
+target_include_directories(desktopintegrationtest PRIVATE src)
+target_link_libraries(desktopintegrationtest PRIVATE
+    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickControls2)
+set_target_properties(desktopintegrationtest PROPERTIES RUNTIME_OUTPUT_DIRECTORY tests)
 
 qt_add_executable(securewipetest tests/securewipetest.cpp
     src/securewipe.cpp src/securewipe.h)

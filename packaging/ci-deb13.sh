@@ -36,7 +36,7 @@ fi
 # Do not run network/live diagnostic tools (fidelitytool, spamtool, etc.).
 tests=(attachmenttest sanitizertest updatechecktest dkimtest rawfidelitytest
        pgpmimetest securewipetest storetest bodywritertest migrationtest journaltest
-       outboxtest diagnosticslogtest settingsbackuptest uisettingstest
+       outboxtest diagnosticslogtest settingsbackuptest uisettingstest desktopintegrationtest
        jmapsessiontest jmaprequesttest jmapbackendtest accountstoretest
        mimeutilstest demomodetest advancedconfigtest spamheuristicstest)
 work=$(mktemp -d)

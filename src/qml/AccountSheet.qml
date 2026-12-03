@@ -43,7 +43,8 @@ Item {
     /// The window's persisted UI settings object (set by Main.qml).
     property var ui
 
-    /// 0 = Accounts, 1 = General, 2 = Look and feel, 3 = Shortcuts
+    /// 0 = Accounts, 1 = General, 2 = Look and feel, 3 = Shortcuts,
+    /// 4 = About, 5 = Advanced, 6 = System tray.
     property int page: 0
     // Leaving the Accounts page commits what was typed on it, the same as
     // leaving a field does.
@@ -833,6 +834,13 @@ Item {
                 icon.name: "preferences-desktop-theme"
                 highlighted: sheet.page === 2
                 onClicked: sheet.page = 2
+            }
+            QQC2.ItemDelegate {
+                Layout.fillWidth: true
+                text: "System tray"
+                icon.name: "preferences-desktop-notification"
+                highlighted: sheet.page === 6
+                onClicked: sheet.page = 6
             }
             QQC2.ItemDelegate {
                 Layout.fillWidth: true
@@ -2306,6 +2314,49 @@ Item {
             // A file rather than an inline Component: this page is compiled
             // only when it is first opened, instead of with the sheet.
             source: "AdvancedSheet.qml"
+        }
+
+        // --- Page 6: System tray ---
+        QQC2.ScrollView {
+            id: trayScroll
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentWidth: availableWidth
+            clip: true
+
+            Kirigami.FormLayout {
+                width: trayScroll.availableWidth
+
+                Kirigami.Separator {
+                    Kirigami.FormData.label: "System tray"
+                    Kirigami.FormData.isSection: true
+                }
+                QQC2.CheckBox {
+                    text: "Use system tray"
+                    checked: sheet.ui ? sheet.ui.useSystemTray : false
+                    onToggled: sheet.setUi("useSystemTray", checked)
+                }
+                QQC2.CheckBox {
+                    text: "Close application to system tray"
+                    enabled: sheet.ui ? sheet.ui.useSystemTray : false
+                    checked: sheet.ui ? sheet.ui.closeToTray : false
+                    onToggled: sheet.setUi("closeToTray", checked)
+                }
+                QQC2.CheckBox {
+                    text: "Show unread count on the tray icon"
+                    enabled: sheet.ui ? sheet.ui.useSystemTray : false
+                    checked: sheet.ui ? sheet.ui.trayUnreadCount : false
+                    onToggled: sheet.setUi("trayUnreadCount", checked)
+                    QQC2.ToolTip.text: "Unread Inbox messages across all mail accounts"
+                    QQC2.ToolTip.visible: hovered
+                }
+                QQC2.Label {
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                    visible: sheet.ui && sheet.ui.useSystemTray && !SystemTray.available
+                    text: "No system tray is available. The window will close normally."
+                    wrapMode: Text.Wrap
+                }
+            }
         }
 
         } // StackLayout

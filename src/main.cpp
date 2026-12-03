@@ -24,6 +24,7 @@
 
 #include "advancedconfig.h"
 #include "demomode.h"
+#include "desktopintegration.h"
 #include "avatarprovider.h"
 #include "diagnosticslog.h"
 #include "settingsbackup.h"
@@ -349,11 +350,11 @@ int main(int argc, char *argv[])
     ViewerSchemeHandler::registerScheme();
     QtWebEngineQuick::initialize();
 
-    // QApplication, not QGuiApplication, purely for the file pickers. KDE's
-    // native ones are widget-based, so without QtWidgets in the process the
-    // platform theme cannot offer them and Qt Quick's own pickers open
-    // instead — no Places sidebar, and colors of their own rather than the
-    // desktop's. Nothing else here uses a widget.
+    const bool useQt6ct = QtPaletteBridge::usesQt6ct(argc, argv);
+
+    // QApplication, not QGuiApplication, for the native file pickers, desktop
+    // control style and system tray. Let Qt load the configured platform theme
+    // and widget style; do not replace them with a Mailove-specific style.
     QApplication app(argc, argv);
     // The mirror on disk. Here and not earlier only because the writer thread
     // and the drain timer both need an event dispatcher on this thread, which
@@ -424,12 +425,14 @@ int main(int argc, char *argv[])
     // has no session to announce it — leaves it unset and every icon renders
     // as an empty square. Only overridden when nothing usable is configured,
     // so a user's own theme still wins.
-    QIcon::setFallbackThemeName(QStringLiteral("breeze"));
-    if (QIcon::themeName().isEmpty()
-        || !QIcon::hasThemeIcon(QStringLiteral("mail-message-new"))) {
+    if (QIcon::fallbackThemeName().isEmpty())
+        QIcon::setFallbackThemeName(QStringLiteral("breeze"));
+    if (QIcon::themeName().isEmpty()) {
         QIcon::setThemeName(QStringLiteral("breeze"));
     }
-    QGuiApplication::setWindowIcon(QIcon::fromTheme(QStringLiteral("org.mailove.Mailove")));
+    const QIcon appIcon = QIcon::fromTheme(QStringLiteral("org.mailove.Mailove"),
+                                          QIcon(QStringLiteral(":/packaging/org.mailove.Mailove.svg")));
+    QGuiApplication::setWindowIcon(appIcon);
 
     // GUI-thread stall detector: a 100 ms heartbeat whose late firing is the
     // definition of a frozen UI. Everything instrumented so far (cache
@@ -477,7 +480,9 @@ int main(int argc, char *argv[])
     // hardcoded rather than taken from the palette: a pale blue selection
     // under white text, roughly 1.6:1, and identical in a dark theme. Fusion
     // follows the system palette instead.
-    QQuickStyle::setFallbackStyle(QStringLiteral("Fusion"));
+    if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_FALLBACK_STYLE"))
+        QQuickStyle::setFallbackStyle(QStringLiteral("Fusion"));
+    QtPaletteBridge paletteBridge(useQt6ct);
 
     // Startup phases, so a slow launch says which one it was rather than only
     // that the GUI thread stalled. Cheap: four timestamps, all behind the
@@ -525,7 +530,9 @@ int main(int argc, char *argv[])
 
     int rc = 0;
     {
+    TrayController tray(appIcon);
     QQmlApplicationEngine engine;
+    qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "SystemTray", &tray);
     engine.rootContext()->setContextProperty(QStringLiteral("mailoveQtRuntimeVersion"),
                                              QString::fromLatin1(qVersion()));
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "Mail", &client);
@@ -566,6 +573,19 @@ int main(int argc, char *argv[])
                      Qt::QueuedConnection);
     qCDebug(logTrace, "boot: QML registration %lld ms", boot.restart());
     engine.loadFromModule("Mailove", "Main");
+    paletteBridge.watch();
+    if (app.arguments().contains(QStringLiteral("--theme-diagnostics"))) {
+        QTimer::singleShot(500, &engine, [&engine, &paletteBridge] {
+            std::fprintf(stderr, "MAILOVE_THEME %s\n", qPrintable(paletteBridge.diagnostics()));
+            if (!engine.rootObjects().isEmpty()) {
+                const QObject *window = engine.rootObjects().constFirst();
+                const auto panel = window->property("panelColor").value<QColor>();
+                const QString custom = UiSettings::instance().value(QStringLiteral("bgColor")).toString();
+                std::fprintf(stderr, "MAILOVE_THEME panel=%s custom-background=%s\n",
+                             qPrintable(panel.name()), qPrintable(custom.isEmpty() ? QStringLiteral("none") : custom));
+            }
+        });
+    }
     // CI-only startup probe; normal launches retain the original event loop.
     if (app.arguments().contains(QStringLiteral("--smoke-test"))) {
         if (engine.rootObjects().isEmpty())

@@ -26,24 +26,119 @@ Kirigami.ApplicationWindow {
         property int y: -1
         property bool maximized: false
     }
-    onClosing: close => {
-        // VACUUM cannot be interrupted and the destructor has to join its
-        // thread — quitting mid-rebuild would look like a hang, so refuse.
-        if (Mail.reclaiming) {
-            close.accepted = false
-            return
-        }
-        windowSettings.maximized = root.visibility === Window.Maximized
-        // Keep the last windowed geometry — maximized dimensions would make
-        // un-maximizing on the next run a no-op.
+    property bool hiddenToTray: false
+    property bool lastWindowMaximized: false
+
+    onVisibilityChanged: {
+        if (root.visibility === Window.Maximized)
+            lastWindowMaximized = true
+        else if (root.visibility === Window.Windowed)
+            lastWindowMaximized = false
+    }
+
+    function rememberWindowGeometry() {
+        // Hidden windows retain the geometry saved when they were hidden.
+        if (root.visibility === Window.Maximized || root.visibility === Window.Windowed
+                || root.visibility === Window.Minimized)
+            windowSettings.maximized = root.visibility === Window.Maximized
+                || (root.visibility === Window.Minimized && root.lastWindowMaximized)
         if (root.visibility === Window.Windowed) {
             windowSettings.width = root.width
             windowSettings.height = root.height
             windowSettings.x = root.x
             windowSettings.y = root.y
         }
-        // Closing the mail window means quitting — it is the only window
-        // there is now that compose, settings and opened messages are tabs.
+    }
+
+    function hideToTray() {
+        if (!SystemTray.active)
+            return false
+        root.rememberWindowGeometry()
+        root.hiddenToTray = true
+        root.hide()
+        return true
+    }
+
+    function showMainWindow() {
+        if (root.hiddenToTray || !root.visible || root.visibility === Window.Minimized) {
+            const maximize = root.hiddenToTray ? windowSettings.maximized : root.lastWindowMaximized
+            root.hiddenToTray = false
+            if (maximize)
+                root.showMaximized()
+            else
+                root.showNormal()
+        }
+        root.raise()
+        root.requestActivate()
+    }
+
+    Binding {
+        target: SystemTray
+        property: "enabled"
+        value: root.uiSettings.useSystemTray
+        restoreMode: Binding.RestoreNone
+    }
+    Binding {
+        target: SystemTray
+        property: "showUnreadCount"
+        value: root.uiSettings.trayUnreadCount
+        restoreMode: Binding.RestoreNone
+    }
+    Binding {
+        target: SystemTray
+        property: "unreadCount"
+        value: {
+            // Re-evaluate only on the existing recount/server-count and
+            // account-list notifications, even while the window is hidden.
+            if (!root.uiSettings.useSystemTray || !root.uiSettings.trayUnreadCount)
+                return 0
+            return Mail.cachedFolderRevision >= 0 && Mail.accountNames.length > 0
+                ? Mail.unreadInboxCount() : 0
+        }
+        restoreMode: Binding.RestoreNone
+    }
+
+    Connections {
+        target: SystemTray
+        function onToggleRequested() {
+            if (root.visible && root.visibility !== Window.Minimized)
+                root.hideToTray()
+            else
+                root.showMainWindow()
+        }
+        function onQuitRequested() {
+            if (Mail.reclaiming) {
+                root.showMainWindow()
+                return
+            }
+            root.rememberWindowGeometry()
+            SystemTray.quitApplication()
+        }
+        // A disabled tray or a missing tray host must never leave the
+        // application hidden with no way to bring its window back.
+        function onActiveChanged() {
+            if (!SystemTray.active && (root.hiddenToTray || !root.visible) && !SystemTray.quitting())
+                root.showMainWindow()
+        }
+    }
+
+    onClosing: close => {
+        // VACUUM cannot be interrupted and the destructor has to join its
+        // thread, so preserve the original shutdown guard.
+        if (Mail.reclaiming) {
+            close.accepted = false
+            return
+        }
+        if (SystemTray.quitting()) {
+            root.rememberWindowGeometry()
+            return
+        }
+        if (root.uiSettings.closeToTray && SystemTray.active) {
+            close.accepted = false
+            root.hideToTray()
+            return
+        }
+        root.rememberWindowGeometry()
         Qt.quit()
     }
 
@@ -273,10 +368,7 @@ Kirigami.ApplicationWindow {
         const links = Mail.takeExternalMailto()
         if (links.length === 0)
             return
-        if (root.visibility === Window.Minimized || !root.visible)
-            root.showNormal()
-        root.raise()
-        root.requestActivate()
+        root.showMainWindow()
         // One composer: if several links come at once, the last one wins.
         composeSheet().openMailto(links[links.length - 1])
     }

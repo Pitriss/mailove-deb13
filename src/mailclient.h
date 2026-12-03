@@ -259,6 +259,8 @@ public:
     QStringList accountNames() const;
     int currentAccount() const { return m_accounts.currentIndex(); }
     int cachedFolderRevision() const { return m_cachedFolderRevision; }
+    /// Sum of existing unread Inbox counts for configured server accounts.
+    Q_INVOKABLE int unreadInboxCount() const;
     int refreshMinutes() const { return m_refreshMinutes; }
     int spamRetentionDays() const { return m_spamRetentionDays; }
     void setSpamRetentionDays(int days);

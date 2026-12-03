@@ -72,6 +72,24 @@ int main(int argc, char **argv)
           QStringLiteral("an unstored key falls back to its default"));
     check(ui.value(QStringLiteral("sortDescending")).toBool(),
           QStringLiteral("a bool default survives the trip through INI"));
+    check(!ui.value(QStringLiteral("useSystemTray")).toBool()
+          && !ui.value(QStringLiteral("closeToTray")).toBool()
+          && !ui.value(QStringLiteral("trayUnreadCount")).toBool(),
+          QStringLiteral("tray, close-to-tray and unread badge are opt-in"));
+    ui.setProperty("useSystemTray", true);
+    ui.setProperty("closeToTray", true);
+    ui.setProperty("trayUnreadCount", true);
+    {
+        UiSettings reopened;
+        check(reopened.value(QStringLiteral("useSystemTray")).toBool()
+              && reopened.value(QStringLiteral("closeToTray")).toBool()
+              && reopened.value(QStringLiteral("trayUnreadCount")).toBool(),
+              QStringLiteral("all tray settings persist immediately"));
+    }
+    ui.setProperty("useSystemTray", false);
+    check(ui.value(QStringLiteral("closeToTray")).toBool()
+          && ui.value(QStringLiteral("trayUnreadCount")).toBool(),
+          QStringLiteral("disabling the tray preserves the other tray preferences"));
 
     // The clobber, exactly: change something unrelated and see whether the
     // colour is still there afterwards.

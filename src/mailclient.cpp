@@ -1497,6 +1497,33 @@ QStringList MailClient::accountNames() const
     return m_accounts.names();
 }
 
+int MailClient::unreadInboxCount() const
+{
+    int total = 0;
+    QSet<QString> counted;
+    const int accounts = m_accounts.count();
+    for (int i = 0; i < accounts; ++i) {
+        bool local = false;
+        const QString key = m_accounts.storedKeyAt(i, &local);
+        if (local || key.isEmpty() || counted.contains(key))
+            continue;
+        counted.insert(key);
+        const auto counts = m_unreadByAccount.constFind(key);
+        if (counts == m_unreadByAccount.constEnd())
+            continue;
+        // IMAP INBOX is case-insensitive; JMAP commonly uses Inbox. If a
+        // cache has both spellings, do not add the same mailbox twice.
+        int inbox = 0;
+        for (auto it = counts->constBegin(); it != counts->constEnd(); ++it) {
+            if (it.key().compare(QStringLiteral("INBOX"), Qt::CaseInsensitive) == 0)
+                inbox = qMax(inbox, it.value());
+        }
+        // Keep the QML/tray integer representable even with extreme counts.
+        total += qMin(inbox, 2147483647 - total);
+    }
+    return total;
+}
+
 QVariantMap MailClient::accountDetails(int index) const
 {
     return m_accounts.details(index);

@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#include "desktopintegration.h"
+
+#include <QApplication>
+#include <QColor>
+#include <QFile>
+#include <QFileInfo>
+#include <QPixmap>
+#include <QProxyStyle>
+#include <QQmlComponent>
+#include <QQmlError>
+#include <QQmlEngine>
+#include <QQuickStyle>
+#include <QSettings>
+#include <QTemporaryDir>
+#include <cstdio>
+#include <memory>
+
+namespace
+{
+int failures = 0;
+void check(bool ok, const char *description)
+{
+    std::printf("%s %s\n", ok ? "ok  :" : "FAIL:", description);
+    if (!ok)
+        ++failures;
+}
+
+QByteArray readFile(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+QPalette testPalette(QPalette palette, const QColor &window)
+{
+    for (const auto group : {QPalette::Active, QPalette::Inactive}) {
+        palette.setColor(group, QPalette::Window, window);
+        palette.setColor(group, QPalette::WindowText, QColor(211, 212, 213));
+        palette.setColor(group, QPalette::Base, QColor(28, 29, 30));
+        palette.setColor(group, QPalette::Text, QColor(231, 232, 233));
+        palette.setColor(group, QPalette::Highlight, QColor(71, 72, 73));
+        palette.setColor(group, QPalette::HighlightedText, QColor(250, 251, 252));
+    }
+    return palette;
+}
+
+// Emulate a qt6ct proxy whose base style supplies its own palette, just as
+// Oxygen/KStyle reads the desktop colors independently of QApplication.
+class DefaultPaletteStyle : public QProxyStyle
+{
+public:
+    explicit DefaultPaletteStyle(const QPalette &palette)
+        : QProxyStyle(QStringLiteral("Fusion")), m_palette(palette) {}
+    QPalette standardPalette() const override { return m_palette; }
+private:
+    QPalette m_palette;
+};
+
+void writeQt6ctConfig(const QString &configPath, const QString &schemePath,
+                      const QPalette &palette)
+{
+    QSettings config(configPath, QSettings::IniFormat);
+    config.setValue(QStringLiteral("Appearance/custom_palette"), true);
+    config.setValue(QStringLiteral("Appearance/color_scheme_path"), schemePath);
+    config.sync();
+    QSettings scheme(schemePath, QSettings::IniFormat);
+    const auto writeGroup = [&](QPalette::ColorGroup group, const QString &key) {
+        QStringList colors;
+        // Include only the roles present before Qt 6.6; Accent must be
+        // synthesized from Highlight on current Debian/Devuan builds.
+        for (int i = 0; i <= int(QPalette::PlaceholderText); ++i)
+            colors.append(i == QPalette::NoRole ? QStringLiteral("#000000")
+                : palette.color(group, static_cast<QPalette::ColorRole>(i)).name());
+        scheme.setValue(QStringLiteral("ColorScheme/") + key, colors);
+    };
+    writeGroup(QPalette::Active, QStringLiteral("active_colors"));
+    writeGroup(QPalette::Inactive, QStringLiteral("inactive_colors"));
+    writeGroup(QPalette::Disabled, QStringLiteral("disabled_colors"));
+    scheme.sync();
+}
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QApplication app(argc, argv);
+    const auto originalPalette = app.palette();
+    const auto originalScheme = app.property("KDE_COLOR_SCHEME_PATH");
+    app.setProperty("KDE_COLOR_SCHEME_PATH", QString());
+    QTemporaryDir configDir;
+    check(configDir.isValid(), "isolated qt6ct test directory");
+    if (!configDir.isValid())
+        return 1;
+    const QString missingConfig = configDir.filePath(QStringLiteral("missing.conf"));
+    const QString configPath = configDir.filePath(QStringLiteral("qt6ct.conf"));
+    const QString schemePath = configDir.filePath(QStringLiteral("test.colors.conf"));
+
+    {
+        QtPaletteBridge disabled(false, missingConfig);
+        check(app.property("KDE_COLOR_SCHEME_PATH").toString().isEmpty(),
+              "non-qt6ct themes are untouched");
+    }
+    app.setProperty("KDE_COLOR_SCHEME_PATH", QStringLiteral("/already-configured.colors"));
+    {
+        QtPaletteBridge native(true, missingConfig);
+        check(app.property("KDE_COLOR_SCHEME_PATH").toString() == QStringLiteral("/already-configured.colors"),
+              "an existing platform-provided KDE scheme is respected");
+    }
+    app.setProperty("KDE_COLOR_SCHEME_PATH", QString());
+    const QPalette configured = testPalette(originalPalette, QColor(17, 18, 19));
+    writeQt6ctConfig(configPath, schemePath, configured);
+    QPalette loaded = originalPalette;
+    check(QtPaletteBridge::readCustomPalette(configPath, loaded)
+          && loaded.color(QPalette::Window) == QColor(17, 18, 19)
+          && loaded.color(QPalette::Base) == QColor(28, 29, 30)
+          && loaded.color(QPalette::Highlight) == QColor(71, 72, 73),
+          "selected qt6ct color file is read independently of the Qt fallback palette");
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+    check(loaded.color(QPalette::Accent) == loaded.color(QPalette::Highlight),
+          "older 21-role qt6ct palette supplies Accent from Highlight");
+#endif
+    const QPalette beforeMissing = loaded;
+    check(!QtPaletteBridge::readCustomPalette(missingConfig, loaded) && loaded == beforeMissing,
+          "missing qt6ct configuration leaves the platform palette intact");
+    // Deliberately start with a light Qt palette despite the dark qt6ct file.
+    app.setPalette(testPalette(originalPalette, QColor(245, 245, 245)));
+    QQuickStyle::setStyle(QStringLiteral("org.kde.desktop"));
+    QQuickStyle::setFallbackStyle(QStringLiteral("Fusion"));
+    {
+        QtPaletteBridge bridge(true, configPath);
+        const QString path = app.property("KDE_COLOR_SCHEME_PATH").toString();
+        const auto scheme = readFile(path);
+        check(!path.isEmpty() && QFileInfo::exists(path), "qt6ct bridge publishes a temporary scheme");
+        check(scheme.contains("[Colors:Window]\nBackgroundNormal=17,18,19\n")
+              && scheme.contains("[Colors:View]\nBackgroundNormal=28,29,30\n")
+              && scheme.contains("[Colors:Selection]\nBackgroundNormal=71,72,73\n")
+              && scheme.contains("[Colors:Window][Inactive]\nBackgroundNormal=17,18,19\n"),
+              "temporary scheme preserves active and inactive platform colors");
+
+        // Exercise the real Kirigami plugin rather than only testing the INI
+        // generator. Both active/inactive palettes are the same in this test.
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"qml(
+import QtQuick
+import QtQuick.Controls as QQC2
+import org.kde.kirigami as Kirigami
+Item {
+    Kirigami.Theme.colorSet: Kirigami.Theme.Window
+    Kirigami.Theme.inherit: false
+    property color windowColor: Kirigami.Theme.backgroundColor
+    property color textColor: Kirigami.Theme.textColor
+    property color selectionColor: Kirigami.Theme.highlightColor
+    QQC2.Label { text: "Palette regression" }
+}
+)qml", QUrl());
+        std::unique_ptr<QObject> item(component.create());
+        if (!item) {
+            for (const auto &error : component.errors())
+                std::fprintf(stderr, "%s\n", qPrintable(error.toString()));
+        }
+        check(bool(item), "Kirigami palette probe loads");
+        if (item) {
+            check(item->property("windowColor").value<QColor>() == QColor(17, 18, 19)
+                  && item->property("textColor").value<QColor>() == QColor(211, 212, 213)
+                  && item->property("selectionColor").value<QColor>() == QColor(71, 72, 73),
+                  "Kirigami uses the supplied Qt palette");
+        }
+        bridge.watch();
+        QCoreApplication::processEvents();
+        check(app.palette().color(QPalette::Window) == QColor(17, 18, 19),
+              "selected qt6ct palette also corrects the light QApplication fallback");
+        const QPalette changed = testPalette(originalPalette, QColor(51, 52, 53));
+        writeQt6ctConfig(configPath, schemePath, changed);
+        app.setPalette(changed);
+        QCoreApplication::processEvents();
+        const auto changedPath = app.property("KDE_COLOR_SCHEME_PATH").toString();
+        check(changedPath != path && readFile(changedPath).contains("[Colors:Window]\nBackgroundNormal=51,52,53\n"),
+              "palette changes publish a fresh scheme");
+        if (item)
+            check(item->property("windowColor").value<QColor>() == QColor(51, 52, 53),
+                  "existing Kirigami items pick up a new palette");
+    }
+    app.setProperty("KDE_COLOR_SCHEME_PATH", QString());
+    // Reproduce qt6ct Default with a dark widget style, a stale custom file
+    // and a light application palette. The inactive file must be ignored.
+    {
+        QSettings config(configPath, QSettings::IniFormat);
+        config.setValue(QStringLiteral("Appearance/custom_palette"), false);
+        config.sync();
+    }
+    const QPalette stylePalette = testPalette(originalPalette, QColor(35, 36, 37));
+    app.setStyle(new DefaultPaletteStyle(stylePalette));
+    app.setPalette(testPalette(originalPalette, QColor(245, 245, 245)));
+    {
+        QtPaletteBridge bridge(true, configPath);
+        const QString path = app.property("KDE_COLOR_SCHEME_PATH").toString();
+        check(readFile(path).contains("[Colors:Window]\nBackgroundNormal=35,36,37\n"),
+              "qt6ct Default uses the widget style's standard palette, not the light Qt fallback or stale custom file");
+        bridge.watch();
+        QCoreApplication::processEvents();
+        check(app.palette().color(QPalette::Window) == QColor(35, 36, 37),
+              "qt6ct Default also applies the style palette to QApplication");
+        check(bridge.diagnostics().contains(QStringLiteral("source=style-default")),
+              "diagnostics identify the default style palette source");
+    }
+    app.setProperty("KDE_COLOR_SCHEME_PATH", originalScheme);
+    app.setStyle(QStringLiteral("Fusion"));
+    app.setPalette(originalPalette);
+
+    QPixmap pixmap(32, 32);
+    pixmap.fill(Qt::blue);
+    const QIcon base(pixmap);
+    check(TrayController::iconWithUnreadCount(base, 0).cacheKey() == base.cacheKey(),
+          "zero unread leaves the original tray icon intact");
+    const QIcon badged = TrayController::iconWithUnreadCount(base, 12);
+    check(!badged.isNull() && badged.cacheKey() != base.cacheKey()
+          && badged.pixmap(32, 32).toImage() != base.pixmap(32, 32).toImage(),
+          "positive unread count draws a badge on the tray icon");
+    check(!TrayController::iconWithUnreadCount(base, 1000).pixmap(16, 16).isNull(),
+          "large unread count renders at the smallest tray size");
+    {
+        TrayController tray{base};
+        check(!tray.enabled() && !tray.active(), "tray is disabled by default");
+        check(!tray.showUnreadCount() && tray.unreadCount() == 0, "unread badge is opt-in");
+        tray.setShowUnreadCount(true);
+        tray.setUnreadCount(12);
+        check(tray.showUnreadCount() && tray.unreadCount() == 12, "badge accepts live unread updates");
+        tray.setUnreadCount(-1);
+        check(tray.unreadCount() == 0, "negative unread count is clamped to zero");
+        tray.setEnabled(true);
+        check(tray.enabled() && tray.active() == tray.available(),
+              "tray activation requires a native host and a usable icon");
+        if (!tray.available())
+            check(app.quitOnLastWindowClosed(), "without a tray host normal quitting remains enabled");
+        tray.setEnabled(false);
+        check(!tray.active() && app.quitOnLastWindowClosed(), "disabling tray restores normal quitting");
+    }
+    return failures == 0 ? 0 : 1;
+}
