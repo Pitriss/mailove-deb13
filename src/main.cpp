@@ -29,6 +29,7 @@
 #include "desktopintegration.h"
 #include "nativechrome.h"
 #include "newmailnotifier.h"
+#include "keepassxcbrowser.h"
 #include "avatarprovider.h"
 #include "diagnosticslog.h"
 #include "settingsbackup.h"
@@ -558,7 +559,9 @@ int main(int argc, char *argv[])
     QObject::connect(&client, &MailClient::newInboxMessage,
                      &notifications, &NewMailNotifier::enqueue);
     qmlRegisterType<NativeChrome>("Mailove.Core", 1, 0, "NativeChrome");
+    KeepassxcBrowser keepassxc;
     QQmlApplicationEngine engine;
+    qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "KeePassXC", &keepassxc);
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "SystemTray", &tray);
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "DesktopNotifications", &notifications);
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "ImportFolderPicker", &importFolderPicker);

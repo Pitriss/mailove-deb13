@@ -36,6 +36,22 @@ No changes recorded.
 
 ## Released changes
 
+### v3.9.4 - KeePassXC integration and persistent tab bar
+
+Release: [v3.9.4](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.4).
+
+- Keep the existing native tab strip visible when Mail is the only tab,
+  both at startup and after closing the last Settings, Compose, Activity
+  log or message tab. Preserve incremental TabButton registration and the
+  non-closable Mail tab. Interactive desktop verification is pending.
+- Experimental KeePassXC settings section: authorize a distinct Mailove
+  Browser Integration client through keepassxc-proxy, create a dedicated
+  maillove-<random> group after user approval, and verify the database and
+  group UUID on reconnect. Use libsodium at runtime and keep the local
+  association in QtKeychain without plaintext fallback. This is pairing
+  only; existing mail credentials and their storage remain unchanged.
+  Live KeePassXC/Qt verification and credential migration are pending.
+
 ### v3.9.3 - Compose and activity log tabs
 
 Release: [v3.9.3](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.3).

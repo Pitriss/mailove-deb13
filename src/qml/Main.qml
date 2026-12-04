@@ -1537,8 +1537,8 @@ Kirigami.ApplicationWindow {
 
         // The central content lives in tabs: the mail view is tab 0
         // and is always there, and Compose, Settings, Log and opened messages join
-        // it as they are created. With nothing else open there is only the
-        // mail tab, and the strip stays out of the way.
+        // it as they are created. Keep the strip visible even when Mail is
+        // the only remaining tab.
         NativeChrome {
             id: tabFrame
             anchors.fill: parent
@@ -1570,14 +1570,10 @@ Kirigami.ApplicationWindow {
             anchors.fill: parent
             spacing: 0
 
-            // Loaded only while there is a strip to draw, and destroyed when
-            // the last extra tab closes.
-            //
-            // Not merely hidden: org.kde.desktop's TabBar sizes itself from
-            // `contentModel.get(0).height`, and with no tabs that get()
-            // answers null — "TypeError: Cannot read property 'height' of
-            // null", re-evaluated for as long as the empty TabBar exists.
-            // Hiding it does not stop the binding; only not having one does.
+            // Wait until Mail has registered itself, then keep the existing
+            // TabBar alive when the last extra tab closes. The onLoaded hook
+            // populates its Container model, and syncPages() maintains it
+            // incrementally thereafter.
             Loader {
                 id: tabBarLoader
                 z: 1
@@ -1589,7 +1585,7 @@ Kirigami.ApplicationWindow {
                 Layout.minimumHeight: active ? Kirigami.Units.gridUnit : 0
                 Layout.preferredHeight: active
                     ? Math.max(Kirigami.Units.gridUnit, item ? item.implicitHeight : 0) : 0
-                active: root.tabPages.length > 1
+                active: root.tabPages.length > 0
                 visible: active
                 // Run after the Loader has published its item and the page
                 // transaction has finished (also covers initial creation).
@@ -1604,7 +1600,7 @@ Kirigami.ApplicationWindow {
                     readonly property real overlap: Math.min(tabFrame.tabOverlap,
                         Math.max(0, Math.floor(availableWidth / Math.max(1, count)) - 1))
                     readonly property real maximumTabHeight: {
-                        let result = root.tabPages.length > 1 ? Kirigami.Units.gridUnit : 0
+                        let result = root.tabPages.length > 0 ? Kirigami.Units.gridUnit : 0
                         for (let i = 0; i < count; ++i) {
                             const tab = itemAt(i)
                             if (tab)

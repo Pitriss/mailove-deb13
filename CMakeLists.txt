@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-set(MAILOVE_BUILD_VERSION "3.9.3" CACHE STRING "Downstream version (release tag without v)")
+set(MAILOVE_BUILD_VERSION "3.9.4" CACHE STRING "Downstream version (release tag without v)")
 set(_mailove_version_component "(0|[1-9][0-9]?[0-9]?[0-9]?)")
 if(NOT MAILOVE_BUILD_VERSION MATCHES "^${_mailove_version_component}\\.${_mailove_version_component}\\.${_mailove_version_component}$")
     message(FATAL_ERROR "MAILOVE_BUILD_VERSION must be X.Y.Z (no fourth version component)")
@@ -73,6 +73,8 @@ qt_add_executable(mailove
     src/nativechrome.h
     src/newmailnotifier.cpp
     src/newmailnotifier.h
+    src/keepassxcbrowser.cpp
+    src/keepassxcbrowser.h
     src/advancedconfig.cpp
     src/advancedconfig.h
     src/demomode.cpp

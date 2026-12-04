@@ -43,7 +43,7 @@ Item {
     property var ui
 
     /// 0 = Accounts, 1 = General, 2 = Look and feel, 3 = Shortcuts,
-    /// 4 = About, 5 = Advanced, 6 = System tray.
+    /// 4 = About, 5 = Advanced, 6 = System tray, 7 = KeePassXC.
     property int page: 0
     // Leaving the Accounts page commits what was typed on it, the same as
     // leaving a field does.
@@ -845,6 +845,13 @@ Item {
                 icon.name: "preferences-desktop-notification"
                 highlighted: sheet.page === 6
                 onClicked: sheet.page = 6
+            }
+            QQC2.ItemDelegate {
+                Layout.fillWidth: true
+                text: "KeePassXC"
+                icon.name: "dialog-password"
+                highlighted: sheet.page === 7
+                onClicked: sheet.page = 7
             }
             QQC2.ItemDelegate {
                 Layout.fillWidth: true
@@ -2480,8 +2487,95 @@ Item {
             }
         }
 
+        // --- Page 7: KeePassXC ---
+        QQC2.ScrollView {
+            id: keepassScroll
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentWidth: availableWidth
+            clip: true
+
+            Kirigami.FormLayout {
+                width: keepassScroll.availableWidth
+
+                Kirigami.Separator {
+                    Kirigami.FormData.label: "Browser integration"
+                    Kirigami.FormData.isSection: true
+                }
+                QQC2.Label {
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 26
+                    text: "Enable Browser Integration in KeePassXC and unlock the database you want to use. Mailove connects as its own client. Approve the association and group creation in KeePassXC."
+                    wrapMode: Text.Wrap
+                }
+                QQC2.Label {
+                    Kirigami.FormData.label: "Association:"
+                    text: KeePassXC.associationName || "Not paired"
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                }
+                QQC2.Label {
+                    Kirigami.FormData.label: "Group:"
+                    text: KeePassXC.groupName || "Created on first connection"
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                }
+                RowLayout {
+                    QQC2.Button {
+                        text: KeePassXC.paired ? "Test connection" : "Connect to KeePassXC"
+                        icon.name: "network-connect"
+                        enabled: !KeePassXC.busy
+                        onClicked: KeePassXC.connectOrTest()
+                    }
+                    QQC2.BusyIndicator {
+                        running: KeePassXC.busy
+                        visible: running
+                        implicitWidth: Kirigami.Units.gridUnit * 2
+                        implicitHeight: implicitWidth
+                    }
+                }
+                QQC2.Label {
+                    Kirigami.FormData.label: "Status:"
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 26
+                    text: KeePassXC.status
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                }
+                QQC2.Button {
+                    text: "Forget local connection..."
+                    icon.name: "network-disconnect"
+                    enabled: !KeePassXC.busy
+                    onClicked: forgetKeepassDialog.open()
+                }
+                Kirigami.Separator {
+                    Kirigami.FormData.label: "Credential storage"
+                    Kirigami.FormData.isSection: true
+                }
+                QQC2.Label {
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 26
+                    text: "Pairing and group verification only. Mail passwords, API tokens and OAuth credentials still use their current storage. No credentials are migrated or removed by this test. The browser association itself is stored in the system wallet."
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+
         } // StackLayout
         } // content RowLayout
+
+        QQC2.Dialog {
+            id: forgetKeepassDialog
+            title: "Forget KeePassXC connection?"
+            modal: true
+            anchors.centerIn: QQC2.Overlay.overlay
+            width: Math.min(sheet.width, Kirigami.Units.gridUnit * 28)
+            standardButtons: QQC2.Dialog.Ok | QQC2.Dialog.Cancel
+            contentItem: QQC2.Label {
+                text: "Remove the locally saved browser association? Revoke the old connection in KeePassXC's database settings separately. The database, group and all entries will be left intact."
+                wrapMode: Text.Wrap
+            }
+            onAccepted: KeePassXC.forgetLocal()
+        }
 
         // Footer: the Save button (and its "what's missing" hint) on the
         // Accounts page; on the pages that apply as you change them, the same
@@ -2492,7 +2586,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             spacing: 0
-            visible: sheet.page !== 4 && sheet.page !== 5
+            visible: sheet.page !== 4 && sheet.page !== 5 && sheet.page !== 7
 
             // What the form still needs. The other two things the footer used
             // to say live in the button now — a small grey line beside a Save
