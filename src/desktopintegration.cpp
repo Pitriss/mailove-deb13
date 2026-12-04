@@ -323,6 +323,250 @@ QVariantMap ThemeIcons::resolve(const QStringList &names, int size) const
     return {{QStringLiteral("name"), name}, {QStringLiteral("source"), source}};
 }
 
+namespace
+{
+QStringList iconAlternatives(const QString &name)
+{
+    // Modern Freedesktop names and older KDE/TDE names describe the same
+    // action. Search them together in the selected theme before any fallback.
+    static const QHash<QString, QStringList> aliases = {
+        {QStringLiteral("user-identity"), {QStringLiteral("identity"), QStringLiteral("personal"), QStringLiteral("preferences-desktop-user"), QStringLiteral("user-info"), QStringLiteral("user"), QStringLiteral("kuser"), QStringLiteral("system-users"), QStringLiteral("addressbook")}},
+        {QStringLiteral("settings-configure"), {QStringLiteral("configure"), QStringLiteral("preferences-system"), QStringLiteral("preferences-desktop"), QStringLiteral("kcontrol")}},
+        {QStringLiteral("configure"), {QStringLiteral("settings-configure"), QStringLiteral("preferences-system"), QStringLiteral("preferences-desktop"), QStringLiteral("kcontrol")}},
+        {QStringLiteral("view-list-text"), {QStringLiteral("text-x-log"), QStringLiteral("toggle_log"), QStringLiteral("document-properties"), QStringLiteral("text-x-generic"), QStringLiteral("log")}},
+        {QStringLiteral("preferences-desktop-theme"), {QStringLiteral("preferences-desktop-appearance"), QStringLiteral("appearance"), QStringLiteral("looknfeel"), QStringLiteral("style")}},
+        {QStringLiteral("preferences-desktop-notification"), {QStringLiteral("preferences-system-notifications"), QStringLiteral("bell"), QStringLiteral("knotify")}},
+        {QStringLiteral("dialog-password"), {QStringLiteral("object-locked"), QStringLiteral("password"), QStringLiteral("lock"), QStringLiteral("encrypted")}},
+        {QStringLiteral("input-keyboard"), {QStringLiteral("preferences-desktop-keyboard"), QStringLiteral("keyboard")}},
+        {QStringLiteral("configure-toolbars"), {QStringLiteral("configure_toolbars"), QStringLiteral("configure")}},
+        {QStringLiteral("help-about"), {QStringLiteral("help_about"), QStringLiteral("documentinfo"), QStringLiteral("info")}},
+        {QStringLiteral("arrow-down"), {QStringLiteral("arrow-down-symbolic"), QStringLiteral("go-down"), QStringLiteral("1down"), QStringLiteral("down")}},
+        {QStringLiteral("arrow-up"), {QStringLiteral("arrow-up-symbolic"), QStringLiteral("go-up"), QStringLiteral("1up"), QStringLiteral("up")}},
+        {QStringLiteral("arrow-right"), {QStringLiteral("arrow-right-symbolic"), QStringLiteral("go-next"), QStringLiteral("1rightarrow"), QStringLiteral("forward")}},
+        {QStringLiteral("go-up"), {QStringLiteral("arrow-up"), QStringLiteral("1up"), QStringLiteral("up")}},
+        {QStringLiteral("go-down"), {QStringLiteral("arrow-down"), QStringLiteral("1down"), QStringLiteral("down")}},
+        {QStringLiteral("view-sort-descending"), {QStringLiteral("view-sort-descending-symbolic"), QStringLiteral("sort_descending"), QStringLiteral("arrow-down"), QStringLiteral("1down")}},
+        {QStringLiteral("view-sort-ascending"), {QStringLiteral("view-sort-ascending-symbolic"), QStringLiteral("sort_ascending"), QStringLiteral("arrow-up"), QStringLiteral("1up")}},
+        {QStringLiteral("list-add"), {QStringLiteral("add"), QStringLiteral("plus"), QStringLiteral("filenew")}},
+        {QStringLiteral("list-remove"), {QStringLiteral("remove"), QStringLiteral("minus"), QStringLiteral("editdelete")}},
+        {QStringLiteral("mail-message-new"), {QStringLiteral("mail-new"), QStringLiteral("mail_new"), QStringLiteral("mail-message"), QStringLiteral("mail_generic")}},
+        {QStringLiteral("mail-message"), {QStringLiteral("mail-generic"), QStringLiteral("mail_generic"), QStringLiteral("message")}},
+        {QStringLiteral("mail-folder-inbox"), {QStringLiteral("folder-inbox"), QStringLiteral("folder_inbox"), QStringLiteral("mail_get"), QStringLiteral("folder-mail"), QStringLiteral("folder")}},
+        {QStringLiteral("mail-folder-sent"), {QStringLiteral("folder-sent"), QStringLiteral("folder_sent"), QStringLiteral("folder-mail"), QStringLiteral("folder")}},
+        {QStringLiteral("mail-folder-outbox"), {QStringLiteral("folder-outbox"), QStringLiteral("folder_outbox"), QStringLiteral("folder-mail"), QStringLiteral("folder")}},
+        {QStringLiteral("folder-mail"), {QStringLiteral("folder_mail"), QStringLiteral("folder")}},
+        {QStringLiteral("user-trash"), {QStringLiteral("trashcan_empty"), QStringLiteral("trashcan_full"), QStringLiteral("trash"), QStringLiteral("folder")}},
+        {QStringLiteral("document-edit"), {QStringLiteral("edit"), QStringLiteral("document-properties"), QStringLiteral("editfile"), QStringLiteral("folder_drafts"), QStringLiteral("folder")}},
+        {QStringLiteral("mail-mark-read"), {QStringLiteral("mail-read"), QStringLiteral("mail_read"), QStringLiteral("mail_generic")}},
+        {QStringLiteral("mail-mark-unread"), {QStringLiteral("mail-unread"), QStringLiteral("mail_unread"), QStringLiteral("mail_new")}},
+        {QStringLiteral("mail-mark-junk"), {QStringLiteral("mail-spam"), QStringLiteral("mail_spam"), QStringLiteral("folder_spam"), QStringLiteral("dialog-warning"), QStringLiteral("folder")}},
+        {QStringLiteral("mail-mark-notjunk"), {QStringLiteral("mail-notspam"), QStringLiteral("mail_ham")}},
+        {QStringLiteral("mail-forward"), {QStringLiteral("mail_forward"), QStringLiteral("mail-forwarded"), QStringLiteral("forward")}},
+        {QStringLiteral("mail-forwarded"), {QStringLiteral("mail_forwarded"), QStringLiteral("mail_forward"), QStringLiteral("mail-forward"), QStringLiteral("forward")}},
+        {QStringLiteral("mail-attachment"), {QStringLiteral("mail_attachment"), QStringLiteral("attachment"), QStringLiteral("paperclip"), QStringLiteral("attach")}},
+        {QStringLiteral("mail-signed"), {QStringLiteral("mail_signed"), QStringLiteral("signature"), QStringLiteral("application-pgp-signature"), QStringLiteral("pgp-signature")}},
+        {QStringLiteral("mail-encrypted"), {QStringLiteral("mail_encrypted"), QStringLiteral("encrypted"), QStringLiteral("object-locked"), QStringLiteral("lock")}},
+        {QStringLiteral("object-locked"), {QStringLiteral("locked"), QStringLiteral("lock"), QStringLiteral("encrypted")}},
+        {QStringLiteral("view-calendar"), {QStringLiteral("x-office-calendar"), QStringLiteral("calendar"), QStringLiteral("korganizer")}},
+        {QStringLiteral("application-pgp-keys"), {QStringLiteral("application-pgp-key"), QStringLiteral("pgp-keys"), QStringLiteral("kgpg"), QStringLiteral("key")}},
+        {QStringLiteral("view-refresh"), {QStringLiteral("reload"), QStringLiteral("refresh"), QStringLiteral("view_refresh")}},
+        {QStringLiteral("documentinfo"), {QStringLiteral("document-properties"), QStringLiteral("documentinfo-symbolic"), QStringLiteral("info")}},
+        {QStringLiteral("document-import"), {QStringLiteral("document-open"), QStringLiteral("fileimport"), QStringLiteral("fileopen"), QStringLiteral("import")}},
+        {QStringLiteral("document-save"), {QStringLiteral("filesave"), QStringLiteral("save")}},
+        {QStringLiteral("document-save-as"), {QStringLiteral("filesaveas"), QStringLiteral("document-save"), QStringLiteral("filesave")}},
+        {QStringLiteral("document-send"), {QStringLiteral("mail-send"), QStringLiteral("mail_send"), QStringLiteral("send")}},
+        {QStringLiteral("edit-copy"), {QStringLiteral("editcopy"), QStringLiteral("copy")}},
+        {QStringLiteral("edit-delete"), {QStringLiteral("editdelete"), QStringLiteral("delete"), QStringLiteral("trashcan_empty")}},
+        {QStringLiteral("edit-delete-remove"), {QStringLiteral("edit-delete"), QStringLiteral("editdelete"), QStringLiteral("remove")}},
+        {QStringLiteral("edit-clear"), {QStringLiteral("editclear"), QStringLiteral("clear")}},
+        {QStringLiteral("edit-rename"), {QStringLiteral("editrename"), QStringLiteral("rename"), QStringLiteral("edit")}},
+        {QStringLiteral("edit-undo"), {QStringLiteral("editundo"), QStringLiteral("undo")}},
+        {QStringLiteral("edit-table-insert-row-below"), {QStringLiteral("table-insert-row"), QStringLiteral("insert_table_row"), QStringLiteral("list-add"), QStringLiteral("add")}},
+        {QStringLiteral("format-text-bold"), {QStringLiteral("text_bold"), QStringLiteral("bold")}},
+        {QStringLiteral("format-text-italic"), {QStringLiteral("text_italic"), QStringLiteral("italic")}},
+        {QStringLiteral("format-list-unordered"), {QStringLiteral("text_block"), QStringLiteral("text_list")}},
+        {QStringLiteral("format-list-ordered"), {QStringLiteral("text_list_number"), QStringLiteral("text_list")}},
+        {QStringLiteral("insert-link"), {QStringLiteral("insert_link"), QStringLiteral("link")}},
+        {QStringLiteral("color-picker"), {QStringLiteral("colorpicker"), QStringLiteral("kcolorchooser")}},
+        {QStringLiteral("search"), {QStringLiteral("edit-find"), QStringLiteral("find"), QStringLiteral("search")}},
+        {QStringLiteral("download"), {QStringLiteral("go-down"), QStringLiteral("fileexport"), QStringLiteral("down")}},
+        {QStringLiteral("image-x-generic"), {QStringLiteral("image"), QStringLiteral("image-x-generic-symbolic")}},
+        {QStringLiteral("dialog-ok"), {QStringLiteral("dialog-ok-apply"), QStringLiteral("ok"), QStringLiteral("apply")}},
+        {QStringLiteral("dialog-cancel"), {QStringLiteral("cancel"), QStringLiteral("stop")}},
+        {QStringLiteral("window-close"), {QStringLiteral("dialog-close"), QStringLiteral("window_close"), QStringLiteral("close"), QStringLiteral("fileclose")}},
+        {QStringLiteral("dialog-close"), {QStringLiteral("window-close"), QStringLiteral("close"), QStringLiteral("fileclose")}},
+        {QStringLiteral("dialog-warning"), {QStringLiteral("messagebox_warning"), QStringLiteral("warning")}},
+        {QStringLiteral("system-reboot"), {QStringLiteral("reload"), QStringLiteral("restart")}},
+        {QStringLiteral("network-connect"), {QStringLiteral("network_connect"), QStringLiteral("network"), QStringLiteral("connect")}},
+        {QStringLiteral("network-disconnect"), {QStringLiteral("network_disconnect"), QStringLiteral("disconnect"), QStringLiteral("network-offline")}},
+    };
+    const QString base = name.endsWith(QStringLiteral("-symbolic")) ? name.chopped(9) : name;
+    QStringList names{name, base};
+    names.append(aliases.value(base));
+    for (const auto &candidate : QStringList(names)) {
+        QString old = candidate;
+        old.replace(u'-', u'_');
+        names.append(old);
+    }
+    if (!name.endsWith(QStringLiteral("-symbolic")))
+        names.append(name + QStringLiteral("-symbolic"));
+    names.removeDuplicates();
+    return names;
+}
+
+double iconLuminance(const QColor &c)
+{
+    const auto linear = [](double v) {
+        return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * linear(c.redF()) + 0.7152 * linear(c.greenF()) + 0.0722 * linear(c.blueF());
+}
+
+double iconContrast(const QColor &a, const QColor &b)
+{
+    const double x = iconLuminance(a), y = iconLuminance(b);
+    return (qMax(x, y) + 0.05) / (qMin(x, y) + 0.05);
+}
+} // namespace
+
+QImage ThemeIcons::ensureContrast(const QImage &input, const QColor &foreground, const QColor &background)
+{
+    if (input.isNull() || !foreground.isValid() || !background.isValid() || background.alpha() != 255)
+        return input;
+    const QImage pixels = input.convertToFormat(QImage::Format_ARGB32);
+    // Preserve colored theme artwork when a substantial part of its visible
+    // shape already contrasts with the surface. Ignore antialiased edge pixels.
+    int solid = 0, visible = 0;
+    QColor first;
+    bool varied = false;
+    for (int y = 0; y < pixels.height(); ++y) {
+        const auto *line = reinterpret_cast<const QRgb *>(pixels.constScanLine(y));
+        for (int x = 0; x < pixels.width(); ++x) {
+            if (qAlpha(line[x]) < 160) continue;
+            const QColor pixel = QColor::fromRgb(line[x]);
+            if (!solid) first = pixel;
+            else if (qAbs(pixel.red() - first.red()) > 24
+                     || qAbs(pixel.green() - first.green()) > 24
+                     || qAbs(pixel.blue() - first.blue()) > 24) varied = true;
+            ++solid;
+            if (iconContrast(pixel, background) >= 3.0) ++visible;
+        }
+    }
+    if (!solid || visible * 2 >= solid)
+        return input;
+    QColor ink = foreground;
+    ink.setAlpha(255);
+    if (iconContrast(ink, background) < 3.0)
+        ink = iconContrast(Qt::white, background) >= iconContrast(Qt::black, background)
+            ? QColor(Qt::white) : QColor(Qt::black);
+    // Recolor monochrome silhouettes; for low-contrast multicolor artwork,
+    // lift only the dark-on-dark (or light-on-light) pixels toward readable
+    // ink rather than flattening opaque icons into featureless rectangles.
+    QImage result = pixels;
+    for (int y = 0; y < result.height(); ++y) {
+        auto *line = reinterpret_cast<QRgb *>(result.scanLine(y));
+        for (int x = 0; x < result.width(); ++x) {
+            const int alpha = qAlpha(line[x]);
+            if (!alpha) continue;
+            QColor pixel = QColor::fromRgb(line[x]);
+            if (!varied) {
+                pixel = ink;
+            } else if (iconContrast(pixel, background) < 3.0) {
+                const QColor original = pixel;
+                double low = 0, high = 1;
+                for (int i = 0; i < 8; ++i) {
+                    const double t = (low + high) / 2;
+                    const QColor mixed = QColor::fromRgbF(
+                        original.redF() + (ink.redF() - original.redF()) * t,
+                        original.greenF() + (ink.greenF() - original.greenF()) * t,
+                        original.blueF() + (ink.blueF() - original.blueF()) * t);
+                    if (iconContrast(mixed, background) >= 3.0) {
+                        high = t;
+                    } else {
+                        low = t;
+                    }
+                }
+                pixel = QColor::fromRgbF(original.redF() + (ink.redF() - original.redF()) * high,
+                                         original.greenF() + (ink.greenF() - original.greenF()) * high,
+                                         original.blueF() + (ink.blueF() - original.blueF()) * high);
+            }
+            line[x] = qRgba(pixel.red(), pixel.green(), pixel.blue(), alpha);
+        }
+    }
+    return result;
+}
+
+QVariantMap ThemeIcons::visibleIcon(const QString &name, int size,
+                                    const QColor &foreground, const QColor &background) const
+{
+    const auto result = [](const QString &iconName, const QUrl &source) {
+        return QVariantMap{{QStringLiteral("name"), iconName}, {QStringLiteral("source"), source}};
+    };
+    if (name.isEmpty()) return result({}, {});
+    size = qBound(8, size, 128);
+    const QString theme = QIcon::themeName();
+    const QString fallback = QIcon::fallbackThemeName();
+    const QString key = QStringList{theme, fallback, name, QString::number(size),
+        foreground.name(QColor::HexArgb), background.name(QColor::HexArgb)}.join(u'\n');
+    if (const auto it = m_visibleIcons.constFind(key); it != m_visibleIcons.cend())
+        return it.value();
+
+    const QStringList names = iconAlternatives(name);
+    const auto roots = searchPaths();
+    QString file = findIconFile(theme, roots, names, size);
+    if (file.isEmpty() && fallback != theme)
+        file = findIconFile(fallback, roots, names, size);
+    if (file.isEmpty())
+        file = findIconFile(QStringLiteral("hicolor"), roots, names, size);
+    QIcon icon;
+    QString resolvedName = name;
+    if (!file.isEmpty()) {
+        icon = QIcon(file);
+    } else {
+        for (const auto &candidate : names) {
+            icon = QIcon::fromTheme(candidate);
+            if (!icon.isNull()) {
+                resolvedName = candidate;
+                break;
+            }
+        }
+    }
+    // Retain the exact selected-theme asset when it is already readable. For
+    // an unreadable one or a Qt-only fallback, supply a real PNG file to the
+    // native desktop style (it cannot consume an image:// provider URL).
+    QUrl source;
+    if (!file.isEmpty())
+        source = file.startsWith(QStringLiteral(":/"))
+            ? QUrl(QStringLiteral("qrc") + file) : QUrl::fromLocalFile(file);
+    if (!icon.isNull()) {
+        QImage original = icon.pixmap(QSize(size * 2, size * 2)).toImage();
+        original.setDevicePixelRatio(1.0);
+        if (!original.isNull()) {
+            const QImage readable = ensureContrast(original, foreground, background);
+            if (source.isEmpty() || readable.cacheKey() != original.cacheKey()) {
+                if (!m_iconDirectory)
+                    m_iconDirectory = std::make_unique<QTemporaryDir>(QDir(QDir::tempPath()).filePath(QStringLiteral("mailove-icons-XXXXXX")));
+                if (m_iconDirectory->isValid()) {
+                    const QString png = m_iconDirectory->filePath(QString::number(m_visibleIcons.size()) + QStringLiteral(".png"));
+                    if (readable.save(png, "PNG")) source = QUrl::fromLocalFile(png);
+                }
+            }
+        }
+    }
+    const auto out = source.isEmpty() ? result(resolvedName, {}) : result({}, source);
+    m_visibleIcons.insert(key, out);
+    return out;
+}
+
+QVariant ThemeIcons::visibleGlyph(const QString &name, int size,
+                                  const QColor &foreground, const QColor &background) const
+{
+    const auto icon = visibleIcon(name, size, foreground, background);
+    const auto source = icon.value(QStringLiteral("source")).toUrl();
+    return source.isEmpty() ? icon.value(QStringLiteral("name")) : QVariant::fromValue(source);
+}
+
+
 bool QtPaletteBridge::usesQt6ct(int argc, char **argv)
 {
     // Read the command line before QApplication removes Qt's own options.

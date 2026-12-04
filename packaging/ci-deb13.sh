@@ -17,7 +17,7 @@ done
 [[ "$ref" == refs/tags/* ]] || fail 'CI requires a release tag (refs/tags/vX.Y.Z)'
 tag=${ref#refs/tags/}
 [[ $tag =~ ^v(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}$ ]] || fail "Invalid release tag: $tag (use vX.Y.Z)"
-args=(-S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMAILOVE_OPENPGP=ON -DMAILOVE_REQUIRE_OPENPGP=ON "-DMAILOVE_BUILD_VERSION=${tag#v}")
+args=(-S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMAILOVE_OPENPGP=ON -DMAILOVE_REQUIRE_OPENPGP=ON -DMAILOVE_REQUIRE_TLS_EXCEPTIONS=ON "-DMAILOVE_BUILD_VERSION=${tag#v}")
 # CI supplies a persistent cache directory; local builds need not use ccache.
 if [[ -n ${CCACHE_DIR:-} ]]; then
     command -v ccache >/dev/null || fail 'CCACHE_DIR set but ccache is missing'
@@ -39,7 +39,7 @@ fi
 tests=(attachmenttest sanitizertest updatechecktest dkimtest rawfidelitytest
        pgpmimetest securewipetest storetest bodywritertest migrationtest journaltest
        outboxtest diagnosticslogtest settingsbackuptest uisettingstest desktopintegrationtest nativechrometest newmailnotificationtest
-       jmapsessiontest jmaprequesttest jmapbackendtest accountstoretest
+       jmapsessiontest jmaprequesttest jmapbackendtest accountstoretest tlsexceptionstest
        mimeutilstest demomodetest advancedconfigtest spamheuristicstest)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT

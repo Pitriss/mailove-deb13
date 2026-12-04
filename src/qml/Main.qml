@@ -869,7 +869,11 @@ Kirigami.ApplicationWindow {
                                            && !Mail.messageModel.seenAt(messageMenu.rows[0])
             text: (unread ? "Mark read" : "Mark unread")
                   + root.keyHint(uiSettings.shortcutToggleRead)
-            icon.name: unread ? "mail-mark-read" : "mail-mark-unread"
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon(unread ? "mail-mark-read" : "mail-mark-unread",
+                Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor,
+                Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
             onTriggered: unread ? Mail.markMessagesRead(messageMenu.rows)
                                 : Mail.markMessagesUnread(messageMenu.rows)
         }
@@ -901,7 +905,11 @@ Kirigami.ApplicationWindow {
                                              || Mail.messageModel.spamAt(messageMenu.rows[0]))
             text: (spam ? "Not spam" : "Mark as spam")
                   + root.keyHint(uiSettings.shortcutJunk)
-            icon.name: spam ? "mail-mark-notjunk" : "mail-mark-junk"
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon(spam ? "mail-mark-notjunk" : "mail-mark-junk",
+                Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor,
+                Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
             onTriggered: spam ? messageList.requestNotSpam() : messageList.requestJunk()
         }
         QQC2.MenuSeparator {}
@@ -911,7 +919,11 @@ Kirigami.ApplicationWindow {
         // message in practice, so the entry is live whenever it can act.
         QQC2.MenuItem {
             text: "Copy as Markdown"
-            icon.name: "edit-copy"
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-copy",
+                Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor,
+                Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
             enabled: messageMenu.rowCount === 1
                      && Mail.messageModel.uidAt(messageMenu.rows[0]) === messageList.openedUid
             onTriggered: Mail.copyMessageAsMarkdown()
@@ -926,7 +938,11 @@ Kirigami.ApplicationWindow {
             text: messageMenu.rowCount > 1
                   ? "Forward " + messageMenu.rowCount + " as attachments"
                   : "Forward as attachment"
-            icon.name: "mail-forward"
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("mail-forward",
+                Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor,
+                Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
             enabled: messageMenu.rowCount > 0
             onTriggered: {
                 const r = Mail.forwardRowsAsAttachmentData(messageMenu.rows)
@@ -939,7 +955,11 @@ Kirigami.ApplicationWindow {
             text: (messageMenu.rowCount > 1
                    ? "Delete " + messageMenu.rowCount + " messages" : "Delete")
                   + root.keyHint(uiSettings.shortcutDelete)
-            icon.name: "edit-delete"
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-delete",
+                Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor,
+                Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
             onTriggered: messageList.requestDelete()
         }
     }
@@ -980,7 +1000,11 @@ Kirigami.ApplicationWindow {
         // is: folderHasUnread() has no change signal of its own.
         QQC2.MenuItem {
             text: "Mark all read"
-            icon.name: "mail-mark-read"
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("mail-mark-read",
+                Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor,
+                Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
             enabled: folderMenu.hasUnread
             onTriggered: Mail.markFolderRead(folderMenu.mailBox)
         }
@@ -989,7 +1013,11 @@ Kirigami.ApplicationWindow {
             visible: folderMenu.renameBlocked === ""
             height: visible ? implicitHeight : 0
             text: "Rename folder…"
-            icon.name: "edit-rename"
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-rename",
+                Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor,
+                Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
             onTriggered: {
                 renameFolderDialog.mailBox = folderMenu.mailBox
                 renameFolderDialog.open()
@@ -1002,20 +1030,32 @@ Kirigami.ApplicationWindow {
             visible: folderMenu.renameBlocked !== ""
             height: visible ? implicitHeight : 0
             enabled: false
-            icon.name: "documentinfo"
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("documentinfo",
+                Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor,
+                Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
             text: folderMenu.renameBlocked
         }
         QQC2.MenuSeparator {}
         QQC2.MenuItem {
             text: "Move to top level"
-            icon.name: "go-up"
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("go-up",
+                Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor,
+                Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
             enabled: Mail.canMoveFolder(folderMenu.mailBox, "")
             onTriggered: Mail.moveFolder(folderMenu.mailBox, "")
         }
         QQC2.MenuItem {
             text: Mail.folderDeleteIsPermanent(folderMenu.mailBox)
                   ? "Delete folder…" : "Move folder to trash…"
-            icon.name: "edit-delete"
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-delete",
+                Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor,
+                Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
             enabled: !Mail.folderProtected(folderMenu.mailBox)
             onTriggered: {
                 confirmFolderDelete.mailBox = folderMenu.mailBox
@@ -1128,7 +1168,11 @@ Kirigami.ApplicationWindow {
         footer: QQC2.DialogButtonBox {
             QQC2.Button {
                 text: "Rename"
-                icon.name: "edit-rename"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-rename",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 enabled: renameFolderField.text.trim() !== ""
                 QQC2.DialogButtonBox.buttonRole: QQC2.DialogButtonBox.AcceptRole
             }
@@ -1161,7 +1205,11 @@ Kirigami.ApplicationWindow {
         footer: QQC2.DialogButtonBox {
             QQC2.Button {
                 text: confirmFolderDelete.permanent ? "Delete permanently" : "Move to trash"
-                icon.name: "edit-delete"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-delete",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 QQC2.DialogButtonBox.buttonRole: QQC2.DialogButtonBox.AcceptRole
             }
             QQC2.Button {
@@ -1204,7 +1252,11 @@ Kirigami.ApplicationWindow {
         footer: QQC2.DialogButtonBox {
             QQC2.Button {
                 text: "Delete permanently"
-                icon.name: "edit-delete"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-delete",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 QQC2.DialogButtonBox.buttonRole: QQC2.DialogButtonBox.AcceptRole
             }
             QQC2.Button {
@@ -1239,7 +1291,11 @@ Kirigami.ApplicationWindow {
             QQC2.ToolButton {
                 text: "Compose"
                 display: QQC2.AbstractButton.IconOnly
-                icon.name: "mail-message-new"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("mail-message-new",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 enabled: Mail.hasAccount
                 onClicked: composeSheet().openNew()
                 QQC2.ToolTip.text: "Compose" + root.keyHint(uiSettings.shortcutCompose)
@@ -1248,7 +1304,11 @@ Kirigami.ApplicationWindow {
             QQC2.ToolButton {
                 text: "Reconnect and refresh"
                 display: QQC2.AbstractButton.IconOnly
-                icon.name: "view-refresh"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("view-refresh",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 enabled: Mail.hasAccount && !Mail.busy
                 onClicked: Mail.connectAccount()
                 QQC2.ToolTip.text: "Reconnect and refresh"
@@ -1260,9 +1320,8 @@ Kirigami.ApplicationWindow {
             QQC2.ToolButton {
                 text: "Settings"
                 display: QQC2.AbstractButton.IconOnly
-                readonly property var resolvedIcon: ThemeIcons.resolve(
-                    ["settings-configure", "configure", "preferences-system", "preferences-desktop"],
-                    icon.width > 0 ? icon.width : 22)
+                readonly property var resolvedIcon: ThemeIcons.visibleIcon("settings-configure",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor, Kirigami.Theme.backgroundColor)
                 icon.name: resolvedIcon.name
                 icon.source: resolvedIcon.source
                 onClicked: {
@@ -1275,9 +1334,8 @@ Kirigami.ApplicationWindow {
             QQC2.ToolButton {
                 text: "Activity log"
                 display: QQC2.AbstractButton.IconOnly
-                readonly property var resolvedIcon: ThemeIcons.resolve(
-                    ["view-list-text", "text-x-log", "toggle_log", "document-properties", "text-x-generic"],
-                    icon.width > 0 ? icon.width : 22)
+                readonly property var resolvedIcon: ThemeIcons.visibleIcon("view-list-text",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor, Kirigami.Theme.backgroundColor)
                 icon.name: resolvedIcon.name
                 icon.source: resolvedIcon.source
                 onClicked: {
@@ -1479,7 +1537,11 @@ Kirigami.ApplicationWindow {
             QQC2.Button {
                 visible: root.undoSecondsLeft > 0
                 text: "Undo send (" + root.undoSecondsLeft + ")"
-                icon.name: "edit-undo"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-undo",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 highlighted: true
                 onClicked: root.undoLastSend()
                 QQC2.ToolTip.text: "Bring the message back into the composer"
@@ -1527,7 +1589,11 @@ Kirigami.ApplicationWindow {
             QQC2.Button {
                 visible: Mail.bulkActive
                 text: "Cancel"
-                icon.name: "dialog-cancel"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("dialog-cancel",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 onClicked: Mail.cancelBulk()
                 QQC2.ToolTip.text: "Stop the bulk send: the message on the wire finishes, "
                                    + "every one still waiting is dropped"
@@ -1744,7 +1810,11 @@ Kirigami.ApplicationWindow {
                                 }
                                 QQC2.ToolButton {
                                     visible: tabButton.closable
-                                    icon.name: "window-close"
+                                    readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("window-close",
+                                        Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor,
+                                        Kirigami.Theme.backgroundColor)
+                                    icon.name: resolvedThemeIcon.name
+                                    icon.source: resolvedThemeIcon.source
                                     // Routed through the page, not straight to
                                     // closeTab: the composer answers a close by
                                     // asking about unsaved work first.
@@ -1937,7 +2007,9 @@ Kirigami.ApplicationWindow {
                                                 contentItem: RowLayout {
                                                     spacing: Kirigami.Units.smallSpacing
                                                     Kirigami.Icon {
-                                                        source: accountSection.open ? "arrow-down" : "arrow-right"
+                                                        source: ThemeIcons.visibleGlyph(accountSection.open ? "arrow-down" : "arrow-right",
+                                                            Kirigami.Units.iconSizes.small, color,
+                                                            root.panelColor)
                                                         Layout.preferredWidth: Kirigami.Units.iconSizes.small
                                                         Layout.preferredHeight: Kirigami.Units.iconSizes.small
                                                         isMask: true
@@ -2271,11 +2343,11 @@ Kirigami.ApplicationWindow {
                                                         spacing: Kirigami.Units.smallSpacing
 
                                                         Kirigami.Icon {
-                                                            source: folderPane.folderIcon(folderDelegate.mailBox)
+                                                            source: ThemeIcons.visibleGlyph(folderPane.folderIcon(folderDelegate.mailBox),
+                                                                Kirigami.Units.iconSizes.small, color,
+                                                                folderDelegate.highlighted ? Kirigami.Theme.highlightColor : root.panelColor)
                                                             Layout.preferredWidth: Kirigami.Units.iconSizes.small
                                                             Layout.preferredHeight: Kirigami.Units.iconSizes.small
-                                                            // Mask even non-symbolic icons from fixed-color themes.
-                                                            isMask: true
                                                             color: folderDelegate.highlighted
                                                                    ? Kirigami.Theme.highlightedTextColor
                                                                    : Kirigami.Theme.textColor
@@ -2480,7 +2552,9 @@ Kirigami.ApplicationWindow {
                                                         x: Kirigami.Units.smallSpacing + Kirigami.Units.gridUnit / 2
                                                            + folderDelegate.level * Kirigami.Units.gridUnit
                                                         anchors.verticalCenter: parent.verticalCenter
-                                                        source: folderDelegate.expanded ? "arrow-down" : "arrow-right"
+                                                        source: ThemeIcons.visibleGlyph(folderDelegate.expanded ? "arrow-down" : "arrow-right",
+                                                            Kirigami.Units.iconSizes.small, color,
+                                                            folderDelegate.highlighted ? Kirigami.Theme.highlightColor : root.panelColor)
                                                         width: Kirigami.Units.iconSizes.small
                                                         height: width
                                                         isMask: true
@@ -2515,10 +2589,11 @@ Kirigami.ApplicationWindow {
                                                 contentItem: RowLayout {
                                                     spacing: Kirigami.Units.smallSpacing
                                                     Kirigami.Icon {
-                                                        source: "mail-folder-outbox"
+                                                        source: ThemeIcons.visibleGlyph("mail-folder-outbox",
+                                                            Kirigami.Units.iconSizes.small, color,
+                                                            outboxRow.highlighted ? Kirigami.Theme.highlightColor : root.panelColor)
                                                         Layout.preferredWidth: Kirigami.Units.iconSizes.small
                                                         Layout.preferredHeight: Kirigami.Units.iconSizes.small
-                                                        isMask: true
                                                         color: outboxRow.highlighted
                                                                ? Kirigami.Theme.highlightedTextColor
                                                                : Kirigami.Theme.textColor
@@ -2577,10 +2652,11 @@ Kirigami.ApplicationWindow {
                                                             spacing: Kirigami.Units.smallSpacing
 
                                                             Kirigami.Icon {
-                                                                source: folderPane.folderIcon(cachedFolderDelegate.modelData.mailBox)
+                                                                source: ThemeIcons.visibleGlyph(folderPane.folderIcon(cachedFolderDelegate.modelData.mailBox),
+                                                                    Kirigami.Units.iconSizes.small, color,
+                                                                    root.panelColor)
                                                                 Layout.preferredWidth: Kirigami.Units.iconSizes.small
                                                                 Layout.preferredHeight: Kirigami.Units.iconSizes.small
-                                                                isMask: true
                                                                 color: Kirigami.Theme.textColor
                                                             }
                                                             QQC2.Label {
@@ -2673,8 +2749,9 @@ Kirigami.ApplicationWindow {
                                                             x: Kirigami.Units.smallSpacing + Kirigami.Units.gridUnit / 2
                                                                + cachedFolderDelegate.modelData.level * Kirigami.Units.gridUnit
                                                             anchors.verticalCenter: parent.verticalCenter
-                                                            source: cachedFolderDelegate.modelData.expanded
-                                                                    ? "arrow-down" : "arrow-right"
+                                                            source: ThemeIcons.visibleGlyph(cachedFolderDelegate.modelData.expanded ? "arrow-down" : "arrow-right",
+                                                                Kirigami.Units.iconSizes.small, color,
+                                                                root.panelColor)
                                                             width: Kirigami.Units.iconSizes.small
                                                             height: width
                                                             isMask: true
@@ -2934,8 +3011,11 @@ Kirigami.ApplicationWindow {
                                 // switches back to the wide list.
                                 QQC2.ToolButton {
                                     visible: root.previewBeside
-                                    icon.name: columnHeader.sortDescending
-                                               ? "view-sort-descending" : "view-sort-ascending"
+                                    readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon(columnHeader.sortDescending ? "view-sort-descending" : "view-sort-ascending",
+                                        Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                                        Kirigami.Theme.backgroundColor)
+                                    icon.name: resolvedThemeIcon.name
+                                    icon.source: resolvedThemeIcon.source
                                     QQC2.ToolTip.text: "Sort messages"
                                     QQC2.ToolTip.visible: hovered
                                     onClicked: sortMenu.popup()
@@ -3130,7 +3210,9 @@ Kirigami.ApplicationWindow {
                                                     // reason as the sort arrow below: the
                                                     // full-color artwork does not recolor
                                                     // and disappears on a dark header.
-                                                    source: "documentinfo-symbolic"
+                                                    source: ThemeIcons.visibleGlyph("documentinfo-symbolic",
+                                                        Kirigami.Units.iconSizes.small, color,
+                                                        root.panelColor)
                                                     isMask: true
                                                     color: messageHeaderChrome.widgetStyle
                                                            ? messageHeaderChrome.headerTextColor : Kirigami.Theme.textColor
@@ -3181,8 +3263,9 @@ Kirigami.ApplicationWindow {
                                                         // is fixed dark artwork that does not
                                                         // recolor, so on a dark header it was
                                                         // drawn in a color nobody could see.
-                                                        source: columnHeader.sortDescending ? "arrow-down-symbolic"
-                                                                                            : "arrow-up-symbolic"
+                                                        source: ThemeIcons.visibleGlyph(columnHeader.sortDescending ? "arrow-down-symbolic" : "arrow-up-symbolic",
+                                                            Kirigami.Units.iconSizes.small, color,
+                                                            root.panelColor)
                                                         isMask: true
                                                         color: messageHeaderChrome.widgetStyle
                                                                ? messageHeaderChrome.headerTextColor : Kirigami.Theme.textColor
@@ -4352,31 +4435,35 @@ Kirigami.ApplicationWindow {
 
                                                         Kirigami.Icon { // forwarded by you
                                                             visible: msgDelegate.forwarded
-                                                            source: "mail-forwarded"
+                                                            source: ThemeIcons.visibleGlyph("mail-forwarded",
+                                                                Math.max(8, root.forwardedGlyphSize), msgDelegate.highlighted ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                                                                msgDelegate.highlighted ? Kirigami.Theme.highlightColor : root.panelColor)
                                                             width: root.forwardedGlyphSize
                                                             height: width
-                                                            opacity: 0.7
                                                         }
                                                         Kirigami.Icon { // encrypted / signed
                                                             visible: msgDelegate.crypto > 0
-                                                            source: msgDelegate.crypto === 2 ? "mail-signed" : "mail-encrypted"
+                                                            source: ThemeIcons.visibleGlyph(msgDelegate.crypto === 2 ? "mail-signed" : "mail-encrypted",
+                                                                Kirigami.Units.iconSizes.small, msgDelegate.highlighted ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                                                                msgDelegate.highlighted ? Kirigami.Theme.highlightColor : root.panelColor)
                                                             width: Kirigami.Units.iconSizes.small
                                                             height: width
-                                                            opacity: 0.7
                                                         }
                                                         Kirigami.Icon { // calendar invitation
                                                             visible: msgDelegate.calendarAttachment
-                                                            source: "view-calendar"
+                                                            source: ThemeIcons.visibleGlyph("view-calendar",
+                                                                Kirigami.Units.iconSizes.small, msgDelegate.highlighted ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                                                                msgDelegate.highlighted ? Kirigami.Theme.highlightColor : root.panelColor)
                                                             width: Kirigami.Units.iconSizes.small
                                                             height: width
-                                                            opacity: 0.7
                                                         }
                                                         Kirigami.Icon { // paperclip
                                                             visible: msgDelegate.hasAttachment
-                                                            source: "mail-attachment"
+                                                            source: ThemeIcons.visibleGlyph("mail-attachment",
+                                                                Kirigami.Units.iconSizes.small, msgDelegate.highlighted ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                                                                msgDelegate.highlighted ? Kirigami.Theme.highlightColor : root.panelColor)
                                                             width: Kirigami.Units.iconSizes.small
                                                             height: width
-                                                            opacity: 0.7
                                                         }
                                                     }
                                                     QQC2.Label { // spam marker
@@ -4538,31 +4625,35 @@ Kirigami.ApplicationWindow {
 
                                                     Kirigami.Icon { // forwarded by you
                                                         visible: msgDelegate.forwarded
-                                                        source: "mail-forwarded"
+                                                        source: ThemeIcons.visibleGlyph("mail-forwarded",
+                                                            Math.max(8, root.forwardedGlyphSize), msgDelegate.highlighted ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                                                            msgDelegate.highlighted ? Kirigami.Theme.highlightColor : root.panelColor)
                                                         width: root.forwardedGlyphSize
                                                         height: width
-                                                        opacity: 0.7
                                                     }
                                                     Kirigami.Icon { // encrypted / signed
                                                         visible: msgDelegate.crypto > 0
-                                                        source: msgDelegate.crypto === 2 ? "mail-signed" : "mail-encrypted"
+                                                        source: ThemeIcons.visibleGlyph(msgDelegate.crypto === 2 ? "mail-signed" : "mail-encrypted",
+                                                            Kirigami.Units.iconSizes.small, msgDelegate.highlighted ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                                                            msgDelegate.highlighted ? Kirigami.Theme.highlightColor : root.panelColor)
                                                         width: Kirigami.Units.iconSizes.small
                                                         height: width
-                                                        opacity: 0.7
                                                     }
                                                     Kirigami.Icon { // calendar invitation
                                                         visible: msgDelegate.calendarAttachment
-                                                        source: "view-calendar"
+                                                        source: ThemeIcons.visibleGlyph("view-calendar",
+                                                            Kirigami.Units.iconSizes.small, msgDelegate.highlighted ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                                                            msgDelegate.highlighted ? Kirigami.Theme.highlightColor : root.panelColor)
                                                         width: Kirigami.Units.iconSizes.small
                                                         height: width
-                                                        opacity: 0.7
                                                     }
                                                     Kirigami.Icon { // paperclip
                                                         visible: msgDelegate.hasAttachment
-                                                        source: "mail-attachment"
+                                                        source: ThemeIcons.visibleGlyph("mail-attachment",
+                                                            Kirigami.Units.iconSizes.small, msgDelegate.highlighted ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                                                            msgDelegate.highlighted ? Kirigami.Theme.highlightColor : root.panelColor)
                                                         width: Kirigami.Units.iconSizes.small
                                                         height: width
-                                                        opacity: 0.7
                                                     }
                                                     }
                                                 }
@@ -4589,7 +4680,11 @@ Kirigami.ApplicationWindow {
                                                 return "No messages"
                                             return "Offline — nothing cached for this folder"
                                         }
-                                        icon.name: "mail-folder-inbox"
+                                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("mail-folder-inbox",
+                                            Kirigami.Units.iconSizes.huge, Kirigami.Theme.textColor,
+                                            Kirigami.Theme.backgroundColor)
+                                        icon.name: resolvedThemeIcon.name
+                                        icon.source: resolvedThemeIcon.source
                                     }
 
                                     // Search progress lives here in the list, not in the

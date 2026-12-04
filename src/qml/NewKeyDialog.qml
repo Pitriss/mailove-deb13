@@ -30,7 +30,11 @@ QQC2.Dialog {
     footer: QQC2.DialogButtonBox {
         QQC2.Button {
             text: "Generate"
-            icon.name: "list-add"
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("list-add",
+                Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
             enabled: !Pgp.busy && addressField.text.trim() !== ""
             QQC2.DialogButtonBox.buttonRole: QQC2.DialogButtonBox.AcceptRole
         }

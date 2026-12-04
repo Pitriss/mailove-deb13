@@ -57,6 +57,8 @@ struct AccountConfig {
     bool htmlMail = true; ///< send multipart text+HTML; false = plain text only
     bool local = false;   ///< local archive: never connect, never sync
     QString cacheKey;     ///< fixed storage key of an imported archive ("" = user@host)
+    QString imapTlsException;
+    QString smtpTlsException;
 
     /// Storage identity: the wallet entry and the on-disk message cache are
     /// filed under this. Deliberately keyed on the login, not the e-mail

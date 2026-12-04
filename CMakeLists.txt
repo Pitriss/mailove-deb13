@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-set(MAILOVE_BUILD_VERSION "3.9.6" CACHE STRING "Downstream version (release tag without v)")
+set(MAILOVE_BUILD_VERSION "3.9.7" CACHE STRING "Downstream version (release tag without v)")
 set(_mailove_version_component "(0|[1-9][0-9]?[0-9]?[0-9]?)")
 if(NOT MAILOVE_BUILD_VERSION MATCHES "^${_mailove_version_component}\\.${_mailove_version_component}\\.${_mailove_version_component}$")
     message(FATAL_ERROR "MAILOVE_BUILD_VERSION must be X.Y.Z (no fourth version component)")
@@ -26,6 +26,15 @@ find_package(KF6Codecs REQUIRED)
 find_package(KPim6IMAP REQUIRED)
 find_package(KPim6Mime REQUIRED)
 find_package(KPim6SMTP REQUIRED)
+# The audited downstream adapter is available only with KIO 6.13.0.
+option(MAILOVE_REQUIRE_TLS_EXCEPTIONS "Require the Debian 13 TLS exception adapter" OFF)
+find_package(KF6KIO 6.13.0 EXACT QUIET)
+set(MAILOVE_HAVE_TLS_EXCEPTIONS OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND KF6KIO_FOUND AND TARGET KF6::KIOCore)
+    set(MAILOVE_HAVE_TLS_EXCEPTIONS ON)
+elseif(MAILOVE_REQUIRE_TLS_EXCEPTIONS)
+    message(FATAL_ERROR "TLS exceptions require the audited KIO 6.13.0 development package")
+endif()
 find_package(Qt6Keychain REQUIRED)
 # sqlite3_interrupt(): the only way to stop a search scan the user has typed past.
 find_package(SQLite3 REQUIRED)
@@ -77,6 +86,9 @@ qt_add_executable(mailove
     src/keepassxcbrowser.h
     src/credentialstore.cpp
     src/credentialstore.h
+    src/tlsexceptions.cpp
+    src/tlsexceptions.h
+    src/ksslerroruidata_6_13_p.h
     src/advancedconfig.cpp
     src/advancedconfig.h
     src/demomode.cpp
@@ -230,6 +242,10 @@ target_link_libraries(mailove PRIVATE
     PkgConfig::LIBCRYPTO
     SQLite::SQLite3
 )
+if(MAILOVE_HAVE_TLS_EXCEPTIONS)
+    target_compile_definitions(mailove PRIVATE MAILOVE_KIO_TLS_6_13)
+    target_link_libraries(mailove PRIVATE KF6::KIOCore ${CMAKE_DL_LIBS})
+endif()
 
 # src/saslnoise.cpp's __fprintf_chk only replaces the XOAUTH2 plugin's if the
 # plugin, dlopen'd long after startup, can see it — which takes it being in the
@@ -710,6 +726,15 @@ target_include_directories(accountstoretest PRIVATE src)
 target_link_libraries(accountstoretest PRIVATE
     Qt6::Core Qt6::Network Qt6::DBus Qt6Keychain::Qt6Keychain KPim6::Mime)
 set_target_properties(accountstoretest PROPERTIES RUNTIME_OUTPUT_DIRECTORY tests)
+
+qt_add_executable(tlsexceptionstest tests/tlsexceptionstest.cpp src/tlsexceptions.cpp src/tlsexceptions.h)
+target_include_directories(tlsexceptionstest PRIVATE src)
+target_link_libraries(tlsexceptionstest PRIVATE Qt6::Core Qt6::Network KPim6::IMAP KPim6::SMTP)
+if(MAILOVE_HAVE_TLS_EXCEPTIONS)
+    target_compile_definitions(tlsexceptionstest PRIVATE MAILOVE_KIO_TLS_6_13)
+    target_link_libraries(tlsexceptionstest PRIVATE KF6::KIOCore ${CMAKE_DL_LIBS})
+endif()
+set_target_properties(tlsexceptionstest PROPERTIES RUNTIME_OUTPUT_DIRECTORY tests)
 
 # The attachment split/restore pair the offline cache is built on. Needs
 # MailStore only for PartRef, and that pulls in the models it is declared with.

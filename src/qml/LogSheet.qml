@@ -287,7 +287,9 @@ Item {
             visible: Diagnostics.lastError !== "" || Diagnostics.droppedLines > 0
 
             Kirigami.Icon {
-                source: "dialog-warning"
+                source: ThemeIcons.visibleGlyph("dialog-warning",
+                    Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
                 Layout.preferredWidth: Kirigami.Units.iconSizes.small
                 Layout.preferredHeight: Kirigami.Units.iconSizes.small
             }
@@ -317,7 +319,11 @@ Item {
             }
             QQC2.Button {
                 text: "Save as…"
-                icon.name: "document-save-as"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("document-save-as",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 onClicked: saveDialog.open()
             }
             QQC2.Button {
@@ -326,7 +332,11 @@ Item {
                 text: logSheet.selectionCount > 0
                       ? "Copy " + logSheet.selectionCount + " selected"
                       : "Copy all"
-                icon.name: "edit-copy"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-copy",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 highlighted: true
                 onClicked: Diagnostics.copyRange(logSheet.selectionFirst,
                                                  logSheet.selectionLast,

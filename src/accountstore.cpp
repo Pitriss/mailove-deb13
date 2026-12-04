@@ -6,6 +6,7 @@
 #include <QRegularExpression>
 
 #include "credentialstore.h"
+#include "tlsexceptions.h"
 
 static const auto kWalletService = QStringLiteral("mailove");
 static const auto kWalletKey = QStringLiteral("imap-password");
@@ -113,6 +114,8 @@ QVariantMap AccountStore::details(int index) const
         out.insert(QStringLiteral("smtpPort"), s.value(QStringLiteral("smtpPort"), 587).toInt());
         out.insert(QStringLiteral("smtpSecurity"),
                    s.value(QStringLiteral("smtpSecurity"), 1).toInt());
+        out.insert(QStringLiteral("imapTlsException"), s.value(QStringLiteral("imapTlsException")).toString());
+        out.insert(QStringLiteral("smtpTlsException"), s.value(QStringLiteral("smtpTlsException")).toString());
         out.insert(QStringLiteral("authType"), s.value(QStringLiteral("authType"), 0).toInt());
         out.insert(QStringLiteral("bearerAuth"),
                    s.value(QStringLiteral("bearerAuth"), false).toBool());
@@ -148,6 +151,7 @@ static const QStringList kSessionKeys = {
     QStringLiteral("security"),     QStringLiteral("user"),
     QStringLiteral("email"),        QStringLiteral("smtpHost"),
     QStringLiteral("smtpPort"),     QStringLiteral("smtpSecurity"),
+    QStringLiteral("imapTlsException"), QStringLiteral("smtpTlsException"),
     QStringLiteral("authType"),     QStringLiteral("clientId"),
     QStringLiteral("clientSecret"), QStringLiteral("local"),
     QStringLiteral("cacheKey"),
@@ -168,6 +172,7 @@ static QStringList accountSettingKeys()
             QStringLiteral("organization"),
             QStringLiteral("smtpHost"),     QStringLiteral("smtpPort"),
             QStringLiteral("smtpSecurity"), QStringLiteral("authType"),
+            QStringLiteral("imapTlsException"), QStringLiteral("smtpTlsException"),
             // Both decide how (and whether) the account connects, and this
             // list is what a prefs autosave rewrites the account from: leaving
             // them out quietly turned a saved JMAP account back into an IMAP
@@ -325,6 +330,8 @@ AccountConfig AccountStore::loadFields()
     cfg.smtpHost = s.value(QStringLiteral("smtpHost")).toString();
     cfg.smtpPort = s.value(QStringLiteral("smtpPort"), 587).toInt();
     cfg.smtpSecurity = s.value(QStringLiteral("smtpSecurity"), 1).toInt();
+    cfg.imapTlsException = s.value(QStringLiteral("imapTlsException")).toString();
+    cfg.smtpTlsException = s.value(QStringLiteral("smtpTlsException")).toString();
     cfg.authType = s.value(QStringLiteral("authType"), 0).toInt();
     cfg.bearerAuth = s.value(QStringLiteral("bearerAuth"), false).toBool();
     cfg.clientId = s.value(QStringLiteral("clientId")).toString();
@@ -452,6 +459,20 @@ AccountStore::SaveResult AccountStore::saveDetails(int index, const QVariantMap 
     s.setValue(QStringLiteral("smtpPort"), d.value(QStringLiteral("smtpPort"), 587).toInt());
     s.setValue(QStringLiteral("smtpSecurity"),
                d.value(QStringLiteral("smtpSecurity"), 1).toInt());
+    // A record carries the endpoint it was explicitly approved for. Never
+    // inherit an exception when editing another identity, protocol or endpoint.
+    const bool plainImap = !stillLocal && authType == 0
+        && d.value(QStringLiteral("protocol"), 0).toInt() == 0;
+    const auto validatedException = [&](const QString &key, const TlsExceptions::Scope &scope) {
+        return plainImap ? TlsExceptions::validatedRecord(
+            d.value(key, sessionNow.value(key)).toString(), scope) : QString();
+    };
+    s.setValue(QStringLiteral("imapTlsException"), validatedException(QStringLiteral("imapTlsException"),
+        {QStringLiteral("imap"), trimmedHost, trimmedUser,
+         d.value(QStringLiteral("port"), 993).toInt(), d.value(QStringLiteral("security"), 0).toInt()}));
+    s.setValue(QStringLiteral("smtpTlsException"), validatedException(QStringLiteral("smtpTlsException"),
+        {QStringLiteral("smtp"), d.value(QStringLiteral("smtpHost")).toString().trimmed(), trimmedUser,
+         d.value(QStringLiteral("smtpPort"), 587).toInt(), d.value(QStringLiteral("smtpSecurity"), 1).toInt()}));
     s.setValue(QStringLiteral("authType"), authType);
     // Absent means "offer the secret as a password", which is what every
     // account written before tokens existed meant.

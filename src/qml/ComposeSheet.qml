@@ -839,7 +839,11 @@ Item {
         footer: QQC2.DialogButtonBox {
             QQC2.Button {
                 text: "Look up the key"
-                icon.name: "download"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("download",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 enabled: Pgp.available && !missingKeyDialog.looking
                 QQC2.DialogButtonBox.buttonRole: QQC2.DialogButtonBox.ActionRole
                 onClicked: {
@@ -934,13 +938,21 @@ Item {
         footer: QQC2.DialogButtonBox {
             QQC2.Button {
                 text: "Discard"
-                icon.name: "edit-delete"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-delete",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 QQC2.DialogButtonBox.buttonRole: QQC2.DialogButtonBox.DestructiveRole
                 onClicked: discardDialog.confirmDiscard()
             }
             QQC2.Button {
                 text: "Save as draft"
-                icon.name: "document-save"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("document-save",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 enabled: Mail.hasDraftsFolder
                 // No closingConfirmed here: the window closes on draftSaved,
                 // once the server has actually taken it. Closing first would
@@ -1294,7 +1306,11 @@ Item {
             // collapses it (standard button-key behaviour).
             QQC2.ToolButton {
                 id: ccToggleButton
-                icon.name: content.ccExpanded ? "arrow-down" : "arrow-right"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon(content.ccExpanded ? "arrow-down" : "arrow-right",
+                    Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 icon.width: Kirigami.Units.iconSizes.small
                 icon.height: Kirigami.Units.iconSizes.small
                 activeFocusOnTab: true
@@ -1365,7 +1381,11 @@ Item {
                 visible: sheet.pgpAvailable
                 // A padlock, not the "mail-encrypted" envelope: next to the
                 // signing envelope the two were indistinguishable at 16px.
-                icon.name: "object-locked"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("object-locked",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 checkable: true
                 checked: sheet.pgpEncrypt
                 // Encrypting to a recipient whose key we do not hold is not
@@ -1392,7 +1412,11 @@ Item {
                 id: signButton
                 activeFocusOnTab: true
                 visible: sheet.pgpAvailable
-                icon.name: "mail-signed"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("mail-signed",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 checkable: true
                 checked: sheet.pgpSign
                 onClicked: sheet.pgpSign = checked
@@ -1452,7 +1476,11 @@ Item {
             }
             QQC2.ToolButton {
                 activeFocusOnTab: false
-                icon.name: "format-text-bold"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("format-text-bold",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 checkable: true
                 checked: docHandler.bold
                 onClicked: docHandler.bold = checked
@@ -1461,7 +1489,11 @@ Item {
             }
             QQC2.ToolButton {
                 activeFocusOnTab: false
-                icon.name: "format-text-italic"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("format-text-italic",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 checkable: true
                 checked: docHandler.italic
                 onClicked: docHandler.italic = checked
@@ -1485,7 +1517,11 @@ Item {
             }
             QQC2.ToolButton {
                 activeFocusOnTab: false
-                icon.name: "format-list-unordered"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("format-list-unordered",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 onClicked: docHandler.toggleBulletList()
                 QQC2.ToolTip.text: "Bulleted list (Ctrl+Shift+8). Typing "
                                    + "\"- \" at the start of a line also starts one."
@@ -1493,7 +1529,11 @@ Item {
             }
             QQC2.ToolButton {
                 activeFocusOnTab: false
-                icon.name: "format-list-ordered"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("format-list-ordered",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 onClicked: docHandler.toggleOrderedList()
                 QQC2.ToolTip.text: "Numbered list (Ctrl+Shift+7). Typing "
                                    + "\"1. \" at the start of a line also starts one."
@@ -1501,7 +1541,11 @@ Item {
             }
             QQC2.ToolButton {
                 activeFocusOnTab: false
-                icon.name: "insert-link"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("insert-link",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 // Lit while the caret is in a link — including at its end,
                 // where typing would still extend it.
                 checkable: true
@@ -1515,7 +1559,11 @@ Item {
             Item { Layout.fillWidth: true }
             QQC2.ToolButton {
                 activeFocusOnTab: true
-                icon.name: "mail-attachment"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("mail-attachment",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 // Doubles as the drop indicator: files can be dropped anywhere
                 // on the composer, and this is what says so while a drag is
                 // held (see the DropArea at the end of this file).
@@ -1549,7 +1597,11 @@ Item {
                     // all keyboard work. Space or Enter on a focused chip
                     // removes that attachment.
                     activeFocusOnTab: true
-                    icon.name: "edit-delete-remove"
+                    readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-delete-remove",
+                        Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                        Kirigami.Theme.backgroundColor)
+                    icon.name: resolvedThemeIcon.name
+                    icon.source: resolvedThemeIcon.source
                     text: modelData.toString().split("/").pop()
                     onClicked: {
                         const copy = sheet.attachments
@@ -1574,7 +1626,11 @@ Item {
             actions: [
                 Kirigami.Action {
                     text: "Don't include"
-                    icon.name: "edit-delete"
+                    readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-delete",
+                        Kirigami.Units.iconSizes.smallMedium, sheet.Kirigami.Theme.textColor,
+                        sheet.Kirigami.Theme.backgroundColor)
+                    icon.name: resolvedThemeIcon.name
+                    icon.source: resolvedThemeIcon.source
                     tooltip: "Send only your own text, without the original message"
                     onTriggered: sheet.clearAppendQuote()
                 }
@@ -1612,14 +1668,22 @@ Item {
                       + (sheet.findMatches === 1 ? " match" : " matches")
             }
             QQC2.ToolButton {
-                icon.name: "go-up"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("go-up",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 enabled: sheet.findMatches > 0
                 onClicked: sheet.findRun(true, false)
                 QQC2.ToolTip.text: "Previous match (Shift+F3)"
                 QQC2.ToolTip.visible: hovered
             }
             QQC2.ToolButton {
-                icon.name: "go-down"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("go-down",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 enabled: sheet.findMatches > 0
                 onClicked: sheet.findRun(false, true)
                 QQC2.ToolTip.text: "Next match (F3)"
@@ -1634,7 +1698,11 @@ Item {
                 QQC2.ToolTip.visible: hovered
             }
             QQC2.ToolButton {
-                icon.name: "dialog-close"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("dialog-close",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 onClicked: sheet.closeFind()
                 QQC2.ToolTip.text: "Close the find bar (Esc)"
                 QQC2.ToolTip.visible: hovered
@@ -1901,7 +1969,11 @@ Item {
                         // closed without asking anyway — this slot is worth more
                         // as the action that keeps the message.
                         text: "Save as draft"
-                        icon.name: "document-save"
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("document-save",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         enabled: Mail.hasDraftsFolder && !sheet.sending
                         QQC2.ToolTip.text: Mail.hasDraftsFolder
                             ? "Store this message in the Drafts folder"
@@ -1926,7 +1998,11 @@ Item {
                         text: sheet.bulkMode
                             ? "Hold to send " + sheet.bulkList.length
                             : "Send"
-                        icon.name: "document-send"
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("document-send",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         enabled: sheet.haveRecipient
                         // A click sends a normal message; in bulk mode a click
                         // does nothing, and only holding to the end of the

@@ -12,7 +12,7 @@ esac
 apt-get install -y --no-install-recommends \
     build-essential cmake ninja-build extra-cmake-modules pkg-config dpkg-dev file \
     qt6-base-dev qt6-declarative-dev qt6-webengine-dev \
-    libkf6codecs-dev libkimap-dev libkmime-dev libksmtp-dev libkirigami-dev \
+    libkf6codecs-dev libkimap-dev libkmime-dev libksmtp-dev libkirigami-dev libkf6kio-dev \
     qtkeychain-qt6-dev libsqlite3-dev libzstd-dev libssl-dev \
     libgpgme-dev libgpgmepp-dev libqgpgmeqt6-dev \
     qml6-module-org-kde-kirigami qml6-module-org-kde-desktop breeze-icon-theme \

@@ -360,7 +360,11 @@ import Mailove.Core
                     spacing: Kirigami.Units.smallSpacing
                     QQC2.Button {
                         text: "Insert all defaults"
-                        icon.name: "edit-table-insert-row-below"
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-table-insert-row-below",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         // Commented out, so inserting changes nothing by
                         // itself — it is the documentation, in place.
                         onClicked: {
@@ -372,7 +376,11 @@ import Mailove.Core
                     }
                     QQC2.Button {
                         text: "Revert"
-                        icon.name: "edit-undo"
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-undo",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         enabled: advancedPage.dirty
                         onClicked: {
                             advancedEditor.text = Advanced.text
@@ -383,7 +391,11 @@ import Mailove.Core
                     // The one that commits, on the side the eye ends on.
                     QQC2.Button {
                         text: "Apply"
-                        icon.name: "document-save"
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("document-save",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         enabled: advancedPage.dirty && !advancedPage.fatal
                         highlighted: enabled
                         onClicked: {
@@ -430,8 +442,9 @@ import Mailove.Core
                     Item { Layout.fillWidth: true }
 
                     Kirigami.Icon {
-                        source: advancedPage.appliedRestartKeys.length > 0
-                                ? "system-reboot" : "documentinfo"
+                        source: ThemeIcons.visibleGlyph(advancedPage.appliedRestartKeys.length > 0 ? "system-reboot" : "documentinfo",
+                            Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
                         Layout.preferredWidth: Kirigami.Units.iconSizes.small
                         Layout.preferredHeight: Kirigami.Units.iconSizes.small
                         Layout.alignment: Qt.AlignTop

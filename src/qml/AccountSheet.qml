@@ -83,6 +83,31 @@ Item {
 
     /// Account being edited; -1 = creating a new one.
     property int editIndex: -1
+    property string imapTlsException: ""
+    property string smtpTlsException: ""
+
+    function tlsScope(smtp) {
+        return {
+            kind: smtp ? "smtp" : "imap",
+            host: (smtp ? smtpHostField.text : hostField.text).trim(),
+            port: smtp ? smtpPortField.value : portField.value,
+            security: smtp ? smtpSecurityBox.currentIndex : securityBox.currentIndex,
+            user: userField.text.trim() !== "" ? userField.text.trim() : emailField.text.trim()
+        }
+    }
+    function currentTlsRecord(smtp) {
+        if (!sheet.imapServerAccount) return ""
+        const record = smtp ? sheet.smtpTlsException : sheet.imapTlsException
+        return Mail.tlsExceptionFingerprint(record, tlsScope(smtp)) !== "" ? record : ""
+    }
+    function openTlsException(smtp) {
+        tlsExceptionDialog.smtp = smtp
+        tlsExceptionDialog.accountIndex = sheet.editIndex
+        tlsExceptionDialog.endpoint = tlsScope(smtp)
+        tlsExceptionDialog.certificateInfo = Mail.tlsCertificateInfo(tlsExceptionDialog.endpoint)
+        tlsPinField.text = Mail.tlsExceptionFingerprint(currentTlsRecord(smtp), tlsExceptionDialog.endpoint)
+        tlsExceptionDialog.open()
+    }
 
     /// True when this is an imported archive: mail on disk, no server, nothing
     /// to connect to. It is a choice in the account-type list rather than a
@@ -371,6 +396,8 @@ Item {
                                             : derivedSmtpHost(hostField.text)
         smtpPortField.value = d.smtpPort ?? 587
         smtpSecurityBox.currentIndex = d.smtpSecurity ?? 1
+        imapTlsException = d.imapTlsException ?? ""
+        smtpTlsException = d.smtpTlsException ?? ""
         // The inverse of authTypeValue/jmapAccount: an archive takes the slot
         // after the OAuth providers rather than showing as "IMAP"
         // with every server field mysteriously blank, and a JMAP account is
@@ -415,6 +442,8 @@ Item {
             smtpHost: smtpHostField.text.trim(),
             smtpPort: smtpPortField.value,
             smtpSecurity: smtpSecurityBox.currentIndex,
+            imapTlsException: currentTlsRecord(false),
+            smtpTlsException: currentTlsRecord(true),
             authType: sheet.authTypeValue,
             bearerAuth: sheet.bearerAuth,
             savePassword: savePasswordBox.checked,
@@ -597,6 +626,8 @@ Item {
             smtpHost: presets.smtpHost,
             smtpPort: presets.smtpPort,
             smtpSecurity: presets.smtpSecurity,
+            imapTlsException: currentTlsRecord(false),
+            smtpTlsException: currentTlsRecord(true),
             authType: sheet.authTypeValue,
             bearerAuth: sheet.bearerAuth,
             local: sheet.localAccount,
@@ -619,6 +650,8 @@ Item {
             editIndex = Mail.currentAccount
         // The explicit save wrote the preference half too, so both baselines
         // move with it.
+        imapTlsException = currentTlsRecord(false)
+        smtpTlsException = currentTlsRecord(true)
         savedPrefs = currentPrefs()
         savedConnection = currentConnection()
         // Saving does not close: a tab stays until the user closes it, and
@@ -635,7 +668,11 @@ Item {
         footer: QQC2.DialogButtonBox {
             QQC2.Button {
                 text: "Remove account"
-                icon.name: "edit-delete"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-delete",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 QQC2.DialogButtonBox.buttonRole: QQC2.DialogButtonBox.AcceptRole
             }
             QQC2.Button {
@@ -821,49 +858,77 @@ Item {
             QQC2.ItemDelegate {
                 Layout.fillWidth: true
                 text: "Accounts"
-                icon.name: "user-identity"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("user-identity",
+                    Kirigami.Units.iconSizes.smallMedium, (highlighted || down) ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                    (highlighted || down) ? Kirigami.Theme.highlightColor : Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 highlighted: sheet.page === 0
                 onClicked: sheet.page = 0
             }
             QQC2.ItemDelegate {
                 Layout.fillWidth: true
                 text: "General"
-                icon.name: "configure"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("configure",
+                    Kirigami.Units.iconSizes.smallMedium, (highlighted || down) ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                    (highlighted || down) ? Kirigami.Theme.highlightColor : Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 highlighted: sheet.page === 1
                 onClicked: sheet.page = 1
             }
             QQC2.ItemDelegate {
                 Layout.fillWidth: true
                 text: "Look and feel"
-                icon.name: "preferences-desktop-theme"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("preferences-desktop-theme",
+                    Kirigami.Units.iconSizes.smallMedium, (highlighted || down) ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                    (highlighted || down) ? Kirigami.Theme.highlightColor : Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 highlighted: sheet.page === 2
                 onClicked: sheet.page = 2
             }
             QQC2.ItemDelegate {
                 Layout.fillWidth: true
                 text: "Tray & notifications"
-                icon.name: "preferences-desktop-notification"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("preferences-desktop-notification",
+                    Kirigami.Units.iconSizes.smallMedium, (highlighted || down) ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                    (highlighted || down) ? Kirigami.Theme.highlightColor : Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 highlighted: sheet.page === 6
                 onClicked: sheet.page = 6
             }
             QQC2.ItemDelegate {
                 Layout.fillWidth: true
                 text: "KeePassXC"
-                icon.name: "dialog-password"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("dialog-password",
+                    Kirigami.Units.iconSizes.smallMedium, (highlighted || down) ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                    (highlighted || down) ? Kirigami.Theme.highlightColor : Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 highlighted: sheet.page === 7
                 onClicked: sheet.page = 7
             }
             QQC2.ItemDelegate {
                 Layout.fillWidth: true
                 text: "Shortcuts"
-                icon.name: "input-keyboard"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("input-keyboard",
+                    Kirigami.Units.iconSizes.smallMedium, (highlighted || down) ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                    (highlighted || down) ? Kirigami.Theme.highlightColor : Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 highlighted: sheet.page === 3
                 onClicked: sheet.page = 3
             }
             QQC2.ItemDelegate {
                 Layout.fillWidth: true
                 text: "Advanced"
-                icon.name: "configure-toolbars"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("configure-toolbars",
+                    Kirigami.Units.iconSizes.smallMedium, (highlighted || down) ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                    (highlighted || down) ? Kirigami.Theme.highlightColor : Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 highlighted: sheet.page === 5
                 // Activating the loader here rather than binding it to
                 // sheet.page keeps the page alive once opened.
@@ -875,7 +940,11 @@ Item {
             QQC2.ItemDelegate {
                 Layout.fillWidth: true
                 text: "About"
-                icon.name: "help-about"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("help-about",
+                    Kirigami.Units.iconSizes.smallMedium, (highlighted || down) ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                    (highlighted || down) ? Kirigami.Theme.highlightColor : Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 highlighted: sheet.page === 4
                 onClicked: sheet.page = 4
             }
@@ -923,7 +992,11 @@ Item {
                         readonly property bool isDraft: index >= Mail.accountNames.length
                         width: accountList.width
                         text: Demo.on && !isDraft ? Demo.text(modelData) : modelData
-                        icon.name: isDraft ? "list-add" : "user-identity"
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon(isDraft ? "list-add" : "user-identity",
+                            Kirigami.Units.iconSizes.smallMedium, (highlighted || down) ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                            (highlighted || down) ? Kirigami.Theme.highlightColor : Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         font.italic: isDraft
                         highlighted: isDraft ? sheet.editIndex === -1
                                              : sheet.editIndex === index
@@ -942,14 +1015,22 @@ Item {
             }
             QQC2.Button {
                 Layout.fillWidth: true
-                icon.name: "list-add"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("list-add",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 text: "New account"
                 highlighted: sheet.editIndex === -1
                 onClicked: sheet.selectAccount(-1)
             }
             QQC2.Button {
                 Layout.fillWidth: true
-                icon.name: "document-import"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("document-import",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 text: "Import mail…"
                 onClicked: ImportFolderPicker.open(sheet.Window.window)
                 // Any mbox tree, not just Thunderbird's: a file counts as mail
@@ -968,7 +1049,11 @@ Item {
             }
             QQC2.Button {
                 Layout.fillWidth: true
-                icon.name: "list-remove"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("list-remove",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 text: "Remove"
                 enabled: sheet.editIndex >= 0 && Mail.accountNames.length > 0
                 onClicked: confirmRemoveDialog.open()
@@ -1112,7 +1197,11 @@ Item {
                 Kirigami.FormData.label: "Sign in again:"
                 QQC2.Button {
                     text: "Copy sign-in link"
-                    icon.name: "edit-copy"
+                    readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-copy",
+                        Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                        Kirigami.Theme.backgroundColor)
+                    icon.name: resolvedThemeIcon.name
+                    icon.source: resolvedThemeIcon.source
                     onClicked: Mail.copyOAuthSignInLink()
                     QQC2.ToolTip.visible: hovered
                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
@@ -1290,6 +1379,34 @@ Item {
             }
 
             Kirigami.Separator {
+                visible: sheet.imapServerAccount
+                Kirigami.FormData.label: "TLS certificates"
+                Kirigami.FormData.isSection: true
+            }
+            QQC2.Label {
+                visible: sheet.imapServerAccount
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 26
+                wrapMode: Text.Wrap
+                text: Mail.tlsExceptionAvailable()
+                    ? "Standard TLS validation unless a specific certificate is approved. Verify its SHA-256 fingerprint on the server. Save the account to apply or remove an exception."
+                    : "Certificate exceptions are unavailable with this KIO build. Standard verification remains active."
+            }
+            QQC2.Button {
+                visible: sheet.imapServerAccount
+                Kirigami.FormData.label: "IMAP:"
+                enabled: !Demo.on && Mail.tlsExceptionAvailable() && securityBox.currentIndex !== 2 && hostField.text.trim() !== ""
+                text: sheet.currentTlsRecord(false) === "" ? "Certificate override..." : "Edit approved certificate..."
+                onClicked: sheet.openTlsException(false)
+            }
+            QQC2.Button {
+                visible: sheet.imapServerAccount
+                Kirigami.FormData.label: "SMTP:"
+                enabled: !Demo.on && Mail.tlsExceptionAvailable() && smtpSecurityBox.currentIndex !== 2 && smtpHostField.text.trim() !== ""
+                text: sheet.currentTlsRecord(true) === "" ? "Certificate override..." : "Edit approved certificate..."
+                onClicked: sheet.openTlsException(true)
+            }
+
+            Kirigami.Separator {
                 visible: !sheet.localAccount
                 Kirigami.FormData.label: "Composing"
                 Kirigami.FormData.isSection: true
@@ -1359,7 +1476,11 @@ Item {
                     }
                 }
                 QQC2.Button {
-                    icon.name: "view-refresh"
+                    readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("view-refresh",
+                        Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                        Kirigami.Theme.backgroundColor)
+                    icon.name: resolvedThemeIcon.name
+                    icon.source: resolvedThemeIcon.source
                     display: QQC2.AbstractButton.IconOnly
                     text: "Reload keys"
                     onClicked: Pgp.refresh()
@@ -1441,7 +1562,11 @@ Item {
                 spacing: Kirigami.Units.smallSpacing
 
                 QQC2.Button {
-                    icon.name: "application-pgp-keys"
+                    readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("application-pgp-keys",
+                        Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                        Kirigami.Theme.backgroundColor)
+                    icon.name: resolvedThemeIcon.name
+                    icon.source: resolvedThemeIcon.source
                     text: "Manage keys…"
                     onClicked: {
                         keyManagerSheet.accountAddress = emailField.text.trim()
@@ -1450,7 +1575,11 @@ Item {
                 }
                 QQC2.Button {
                     visible: !sheet.localAccount
-                    icon.name: "list-add"
+                    readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("list-add",
+                        Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                        Kirigami.Theme.backgroundColor)
+                    icon.name: resolvedThemeIcon.name
+                    icon.source: resolvedThemeIcon.source
                     text: "Generate a new key…"
                     enabled: emailField.text.trim() !== ""
                     onClicked: {
@@ -1492,13 +1621,21 @@ Item {
                     spacing: Kirigami.Units.smallSpacing
 
                     QQC2.ToolButton {
-                        icon.name: "format-text-bold"
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("format-text-bold",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         checkable: true
                         checked: signatureDocHandler.bold
                         onClicked: signatureDocHandler.bold = checked
                     }
                     QQC2.ToolButton {
-                        icon.name: "format-text-italic"
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("format-text-italic",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         checkable: true
                         checked: signatureDocHandler.italic
                         onClicked: signatureDocHandler.italic = checked
@@ -1513,7 +1650,11 @@ Item {
                     }
                     Item { Layout.fillWidth: true }
                     QQC2.ToolButton {
-                        icon.name: "document-import"
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("document-import",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         text: "Import HTML…"
                         onClicked: signatureImportDialog.open()
                         QQC2.ToolTip.text: "Replace the signature with the contents of an HTML file"
@@ -1882,7 +2023,11 @@ Item {
             QQC2.Button {
                 Kirigami.FormData.label: "Log:"
                 text: "Show activity log…"
-                icon.name: "view-list-text"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("view-list-text",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 onClicked: sheet.logRequested()
             }
             QQC2.Label {
@@ -1994,7 +2139,11 @@ Item {
                 }
                 QQC2.Button {
                     text: "Pick…"
-                    icon.name: "color-picker"
+                    readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("color-picker",
+                        Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                        Kirigami.Theme.backgroundColor)
+                    icon.name: resolvedThemeIcon.name
+                    icon.source: resolvedThemeIcon.source
                     onClicked: {
                         bgColorDialog.selectedColor = sheet.ui.bgColor !== ""
                             ? sheet.ui.bgColor : Kirigami.Theme.backgroundColor
@@ -2002,7 +2151,11 @@ Item {
                     }
                 }
                 QQC2.Button {
-                    icon.name: "edit-clear"
+                    readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-clear",
+                        Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                        Kirigami.Theme.backgroundColor)
+                    icon.name: resolvedThemeIcon.name
+                    icon.source: resolvedThemeIcon.source
                     QQC2.ToolTip.text: "Reset to theme default"
                     QQC2.ToolTip.visible: hovered
                     onClicked: {
@@ -2050,7 +2203,11 @@ Item {
                         text: capturing ? "Press keys…"
                                         : (sheet.ui && sheet.ui[scaleRow.keyProp] !== ""
                                            ? sheet.ui[scaleRow.keyProp] : "None")
-                        icon.name: capturing ? "input-keyboard" : ""
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon(capturing ? "input-keyboard" : "",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         onClicked: {
                             capturing = true
                             forceActiveFocus()
@@ -2078,7 +2235,11 @@ Item {
                         }
                     }
                     QQC2.Button {
-                        icon.name: "edit-clear"
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-clear",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         enabled: sheet.ui && sheet.ui[scaleRow.keyProp] !== ""
                         QQC2.ToolTip.text: "Clear shortcut"
                         QQC2.ToolTip.visible: hovered
@@ -2106,7 +2267,11 @@ Item {
                     QQC2.Button {
                         visible: !scaleRow.isNoLabel
                         text: "Pick…"
-                        icon.name: "color-picker"
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("color-picker",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         onClicked: {
                             scaleColorDialog.scaleIndex = scaleRow.modelData
                             scaleColorDialog.selectedColor =
@@ -2118,7 +2283,11 @@ Item {
                     }
                     QQC2.Button {
                         visible: !scaleRow.isNoLabel
-                        icon.name: "edit-clear"
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-clear",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         enabled: sheet.ui && sheet.ui[scaleRow.colorProp] !== ""
                         QQC2.ToolTip.text: "Clear color"
                         QQC2.ToolTip.visible: hovered
@@ -2215,7 +2384,11 @@ Item {
                         text: capturing ? "Press keys…"
                                         : (sheet.ui ? sheet.ui[modelData.key]
                                                     : modelData.def)
-                        icon.name: capturing ? "input-keyboard" : ""
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon(capturing ? "input-keyboard" : "",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         onClicked: {
                             capturing = true
                             forceActiveFocus()
@@ -2245,7 +2418,11 @@ Item {
                         }
                     }
                     QQC2.Button {
-                        icon.name: "edit-clear"
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-clear",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         QQC2.ToolTip.text: "Reset to default (" + modelData.def + ")"
                         QQC2.ToolTip.visible: hovered
                         onClicked: sheet.setUi(modelData.key, modelData.def)
@@ -2398,7 +2575,11 @@ Item {
                     }
                     QQC2.Button {
                         text: "Pick…"
-                        icon.name: "color-picker"
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("color-picker",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         onClicked: {
                             trayBadgeColorDialog.selectedColor = SystemTray.unreadBadgeColor
                             trayBadgeColorDialog.open()
@@ -2406,7 +2587,11 @@ Item {
                     }
                     QQC2.Button {
                         text: "Reset"
-                        icon.name: "edit-clear"
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-clear",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         QQC2.ToolTip.text: "Restore the original red badge"
                         QQC2.ToolTip.visible: hovered
                         onClicked: sheet.setUi("trayUnreadBadgeColor", "")
@@ -2524,7 +2709,11 @@ Item {
                 RowLayout {
                     QQC2.Button {
                         text: KeePassXC.paired ? "Test connection" : "Connect to KeePassXC"
-                        icon.name: "network-connect"
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("network-connect",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         enabled: !Credentials.busy
                         onClicked: KeePassXC.connectOrTest()
                     }
@@ -2544,7 +2733,11 @@ Item {
                 }
                 QQC2.Button {
                     text: "Forget local connection..."
-                    icon.name: "network-disconnect"
+                    readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("network-disconnect",
+                        Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                        Kirigami.Theme.backgroundColor)
+                    icon.name: resolvedThemeIcon.name
+                    icon.source: resolvedThemeIcon.source
                     enabled: !Credentials.busy && Credentials.backend !== "keepassxc"
                     onClicked: forgetKeepassDialog.open()
                 }
@@ -2565,7 +2758,11 @@ Item {
                 }
                 QQC2.Button {
                     text: "Detect backends"
-                    icon.name: "view-refresh"
+                    readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("view-refresh",
+                        Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                        Kirigami.Theme.backgroundColor)
+                    icon.name: resolvedThemeIcon.name
+                    icon.source: resolvedThemeIcon.source
                     enabled: !Credentials.migrating
                     onClicked: Credentials.refreshDetection()
                 }
@@ -2576,7 +2773,11 @@ Item {
                 }
                 QQC2.Button {
                     text: "Migrate all to KeePassXC..."
-                    icon.name: "document-import"
+                    readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("document-import",
+                        Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                        Kirigami.Theme.backgroundColor)
+                    icon.name: resolvedThemeIcon.name
+                    icon.source: resolvedThemeIcon.source
                     enabled: !Credentials.busy && KeePassXC.paired && Credentials.backend !== "keepassxc"
                     onClicked: { migrateCredentialDialog.targetBackend = "keepassxc"; migrateCredentialDialog.open() }
                 }
@@ -2595,7 +2796,11 @@ Item {
                 QQC2.Button {
                     visible: Credentials.waitingForSave
                     text: "KeePassXC database saved - finish migration"
-                    icon.name: "dialog-ok"
+                    readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("dialog-ok",
+                        Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                        Kirigami.Theme.backgroundColor)
+                    icon.name: resolvedThemeIcon.name
+                    icon.source: resolvedThemeIcon.source
                     onClicked: Credentials.finishAfterSave()
                 }
                 QQC2.Button {
@@ -2631,6 +2836,61 @@ Item {
 
         } // StackLayout
         } // content RowLayout
+
+        QQC2.Dialog {
+            id: tlsExceptionDialog
+            property bool smtp: false
+            property int accountIndex: -1
+            property var endpoint: ({})
+            property string certificateInfo: ""
+            title: (smtp ? "SMTP" : "IMAP") + " TLS certificate override"
+            modal: true
+            anchors.centerIn: QQC2.Overlay.overlay
+            width: Math.min(sheet.width, Kirigami.Units.gridUnit * 40)
+            standardButtons: QQC2.Dialog.Ok | QQC2.Dialog.Cancel
+            contentItem: ColumnLayout {
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    text: (tlsExceptionDialog.endpoint.host ?? "") + ":" + (tlsExceptionDialog.endpoint.port ?? "")
+                    textFormat: Text.PlainText
+                }
+                QQC2.ScrollView {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Kirigami.Units.gridUnit * 10
+                    QQC2.TextArea {
+                        text: tlsExceptionDialog.certificateInfo
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: Text.Wrap
+                        textFormat: TextEdit.PlainText
+                    }
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: "Paste the independently verified SHA-256 fingerprint (64 hex digits, optionally separated by colons). Leave blank to remove the override. Only this certificate and endpoint will be exempt from supported trust errors."
+                }
+                QQC2.TextField {
+                    id: tlsPinField
+                    Layout.fillWidth: true
+                    placeholderText: "No exception"
+                    selectByMouse: true
+                    validator: RegularExpressionValidator { regularExpression: /^(?:[0-9a-fA-F]{64}|(?:[0-9a-fA-F]{2}:){31}[0-9a-fA-F]{2})?$/ }
+                }
+                QQC2.Button {
+                    text: "Clear override"
+                    onClicked: tlsPinField.clear()
+                }
+            }
+            onOpened: standardButton(QQC2.Dialog.Ok).enabled = Qt.binding(function() { return tlsPinField.acceptableInput })
+            onAccepted: {
+                if (Demo.on || accountIndex !== sheet.editIndex || JSON.stringify(endpoint) !== JSON.stringify(sheet.tlsScope(smtp))) return
+                const record = Mail.makeTlsException(endpoint, tlsPinField.text)
+                if (tlsPinField.text !== "" && record === "") return
+                if (smtp) sheet.smtpTlsException = record
+                else sheet.imapTlsException = record
+            }
+        }
 
         QQC2.Dialog {
             id: switchCredentialDialog
@@ -2729,8 +2989,11 @@ Item {
                     // demand is the toolbar's Reconnect button, not this.
                     text: Demo.on ? "Demo mode — not saved"
                         : sheet.connectionDirty ? "Save" : "All saved"
-                    icon.name: Demo.on ? "dialog-cancel"
-                        : sheet.connectionDirty ? "document-save" : "dialog-ok"
+                    readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon(Demo.on ? "dialog-cancel" : sheet.connectionDirty ? "document-save" : "dialog-ok",
+                        Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                        Kirigami.Theme.backgroundColor)
+                    icon.name: resolvedThemeIcon.name
+                    icon.source: resolvedThemeIcon.source
                     enabled: !Demo.on && sheet.connectionDirty && sheet.detailsMissing === ""
                     highlighted: enabled
                     onClicked: sheet.saveAccount()
@@ -2764,7 +3027,9 @@ Item {
                     }
 
                     Kirigami.Icon {
-                        source: "dialog-ok"
+                        source: ThemeIcons.visibleGlyph("dialog-ok",
+                            Kirigami.Units.iconSizes.small, color,
+                            Kirigami.Theme.backgroundColor)
                         color: Kirigami.Theme.positiveTextColor
                         implicitWidth: Kirigami.Units.iconSizes.small
                         implicitHeight: Kirigami.Units.iconSizes.small

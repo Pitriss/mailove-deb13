@@ -14,6 +14,7 @@
 #include "pgpengine.h"
 #include "pgpmime.h"
 #include "imapbackend.h"
+#include "tlsexceptions.h"
 #include "jmapbackend.h"
 #include "spamheuristics.h"
 #include "publicsuffixlist.h"
@@ -5121,6 +5122,23 @@ void MailClient::connectAccount()
     m_backend->connectAccount(backendCredentials());
 }
 
+bool MailClient::tlsExceptionAvailable() const
+{
+    return TlsExceptions::available();
+}
+QString MailClient::tlsExceptionFingerprint(const QString &record, const QVariantMap &scope) const
+{
+    return TlsExceptions::fingerprintFor(record, TlsExceptions::Scope::fromMap(scope));
+}
+QString MailClient::makeTlsException(const QVariantMap &scope, const QString &fingerprint) const
+{
+    return TlsExceptions::available() ? TlsExceptions::makeRecord(TlsExceptions::Scope::fromMap(scope), fingerprint) : QString();
+}
+QString MailClient::tlsCertificateInfo(const QVariantMap &scope) const
+{
+    return TlsExceptions::lastRejected(TlsExceptions::Scope::fromMap(scope));
+}
+
 MailBackend::Credentials MailClient::backendCredentials() const
 {
     MailBackend::Credentials c;
@@ -5143,6 +5161,10 @@ MailBackend::Credentials MailClient::backendCredentials() const
     c.smtpHost = m_acct.smtpHost;
     c.smtpPort = m_acct.smtpPort;
     c.smtpSecurity = m_acct.smtpSecurity;
+    if (!m_acct.local && m_acct.authType == 0 && m_acct.protocol == 0) {
+        c.imapTlsException = m_acct.imapTlsException;
+        c.smtpTlsException = m_acct.smtpTlsException;
+    }
     return c;
 }
 
@@ -6337,8 +6359,10 @@ void MailClient::pollAccount(const QVariantMap &account, const std::function<voi
     // A backend instance is one account, so an account that is not the open one
     // gets a short-lived backend of its own. That also means a JMAP account
     // polls correctly without this code knowing anything about either protocol.
+    const QString imapTlsException = authType == 0 && protocol == MailBackend::Protocol::Imap
+        ? account.value(QStringLiteral("imapTlsException")).toString() : QString();
     auto connectWith = [this, host, port, security, user, authType, bearerAuth, protocol,
-                        key, done]
+                        key, done, imapTlsException]
                        (const QString &secret) {
         if (secret.isEmpty()) {
             done();
@@ -6348,6 +6372,7 @@ void MailClient::pollAccount(const QVariantMap &account, const std::function<voi
         creds.host = host;
         creds.port = port;
         creds.security = security;
+        creds.imapTlsException = imapTlsException;
         creds.user = user;
         creds.authType = authType;
         if (authType != 0 || (bearerAuth && protocol == MailBackend::Protocol::Jmap))

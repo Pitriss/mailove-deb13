@@ -334,6 +334,10 @@ public:
     /// the cache and the wallet entry, so they go through the explicit save.
     Q_INVOKABLE void saveAccountPrefs(int index, const QVariantMap &details);
     Q_INVOKABLE void removeAccount(int index);
+    Q_INVOKABLE bool tlsExceptionAvailable() const;
+    Q_INVOKABLE QString tlsExceptionFingerprint(const QString &record, const QVariantMap &scope) const;
+    Q_INVOKABLE QString makeTlsException(const QVariantMap &scope, const QString &fingerprint) const;
+    Q_INVOKABLE QString tlsCertificateInfo(const QVariantMap &scope) const;
     QString oauthSignInUrl() const;
     // C++ migration snapshot only: never expose tokens as QML properties.
     QMap<QString, QString> refreshCredentialSnapshot() const;

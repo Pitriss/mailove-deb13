@@ -755,7 +755,11 @@ ColumnLayout {
                 }
             }
             QQC2.ToolButton {
-                icon.name: "image-x-generic"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("image-x-generic",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 text: "Load remote content"
                 checkable: true
                 checked: viewer.context ? viewer.context.remoteContentAllowed : false
@@ -961,7 +965,11 @@ ColumnLayout {
                          && viewer.context.signatureStatus === "unknownKey"
                          && Pgp.available && !Pgp.busy
                 text: "Look up signer's key"
-                icon.name: "download"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("download",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 font.pointSize: Kirigami.Theme.smallFont.pointSize
                 onClicked: Pgp.lookupWkd(viewer.senderAddress())
                 QQC2.ToolTip.text: "Ask the sender's own domain for their public "
@@ -977,7 +985,11 @@ ColumnLayout {
                 visible: viewer.context && viewer.context.attachedKeyName.length > 0
                          && Pgp.available
                 text: "Import attached key"
-                icon.name: "application-pgp-keys"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("application-pgp-keys",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 font.pointSize: Kirigami.Theme.smallFont.pointSize
                 onClicked: viewer.context.importAttachedKey()
                 QQC2.ToolTip.text: "Add " + (viewer.context ? viewer.context.attachedKeyName : "")
@@ -1257,14 +1269,22 @@ ColumnLayout {
         }
 
         QQC2.ToolButton {
-            icon.name: "go-up"
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("go-up",
+                Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
             enabled: viewer.findMatches > 0
             onClicked: viewer.findRun(true)
             QQC2.ToolTip.text: "Previous match (Shift+F3)"
             QQC2.ToolTip.visible: hovered
         }
         QQC2.ToolButton {
-            icon.name: "go-down"
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("go-down",
+                Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
             enabled: viewer.findMatches > 0
             onClicked: viewer.findRun(false)
             QQC2.ToolTip.text: "Next match (F3)"
@@ -1279,7 +1299,11 @@ ColumnLayout {
             QQC2.ToolTip.visible: hovered
         }
         QQC2.ToolButton {
-            icon.name: "dialog-close"
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("dialog-close",
+                Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
             onClicked: viewer.closeFind()
             QQC2.ToolTip.text: "Close the find bar (Esc)"
             QQC2.ToolTip.visible: hovered
@@ -1361,7 +1385,11 @@ ColumnLayout {
                     delegate: QQC2.Button {
                         required property var modelData
                         required property int index
-                        icon.name: "mail-attachment"
+                        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("mail-attachment",
+                            Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                            Kirigami.Theme.backgroundColor)
+                        icon.name: resolvedThemeIcon.name
+                        icon.source: resolvedThemeIcon.source
                         text: viewer.shown(modelData.name) + " (" + modelData.sizeText + ")"
                         onClicked: { // left click = open (risky types need confirmation)
                             if (viewer.context.attachmentRisky(index)) {
@@ -1390,7 +1418,11 @@ ColumnLayout {
         Layout.fillHeight: true
         visible: !viewer.hasMessage
         text: "Select a message"
-        icon.name: "mail-message"
+        readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("mail-message",
+            Kirigami.Units.iconSizes.huge, Kirigami.Theme.textColor,
+            Kirigami.Theme.backgroundColor)
+        icon.name: resolvedThemeIcon.name
+        icon.source: resolvedThemeIcon.source
     }
 
     QQC2.Dialog {
@@ -1405,7 +1437,11 @@ ColumnLayout {
         footer: QQC2.DialogButtonBox {
             QQC2.Button {
                 text: "Open anyway"
-                icon.name: "dialog-warning"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("dialog-warning",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 QQC2.DialogButtonBox.buttonRole: QQC2.DialogButtonBox.AcceptRole
             }
             QQC2.Button {

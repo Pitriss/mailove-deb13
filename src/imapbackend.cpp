@@ -6,6 +6,7 @@
 #include "imapbackend.h"
 
 #include "advancedconfig.h"
+#include "tlsexceptions.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -409,8 +410,8 @@ void ImapBackend::connectAccount(const Credentials &credentials)
     setConnected(false);
 
     m_session = new KIMAP::Session(m_credentials.host, quint16(m_credentials.port), this);
-    // No SessionUiProxy is installed on purpose: KIMAP then rejects invalid TLS
-    // certificates instead of asking. Surfaced explicitly below.
+    TlsExceptions::install(m_session, {QStringLiteral("imap"), m_credentials.host,
+        m_credentials.user, m_credentials.port, m_credentials.security}, m_credentials.imapTlsException);
     connect(m_session, &KIMAP::Session::connectionFailed, this, [this] {
         const QString host = m_credentials.host;
         const int port = m_credentials.port;
@@ -461,6 +462,8 @@ void ImapBackend::startSyncSession()
         return;
     qCDebug(logTrace, "sync connection: opening");
     m_syncSession = new KIMAP::Session(m_credentials.host, quint16(m_credentials.port), this);
+    TlsExceptions::install(m_syncSession, {QStringLiteral("imap"), m_credentials.host,
+        m_credentials.user, m_credentials.port, m_credentials.security}, m_credentials.imapTlsException);
     const auto drop = [this] {
         // A connection dropped while a background fetch was in flight is the
         // server pushing back on heavy fetching (Gmail does this rather than
@@ -590,6 +593,8 @@ void ImapBackend::startPush(const QString &folder)
     m_pushFolder = folder;
 
     m_idleSession = new KIMAP::Session(m_credentials.host, quint16(m_credentials.port), this);
+    TlsExceptions::install(m_idleSession, {QStringLiteral("imap"), m_credentials.host,
+        m_credentials.user, m_credentials.port, m_credentials.security}, m_credentials.imapTlsException);
     // The session this attempt belongs to. Every stage below checks that it is
     // still the current one before reacting, for the same reason the IdleJob
     // result does: opening a folder (or switching account) tears the push
@@ -1413,6 +1418,8 @@ void ImapBackend::ensureBodyPool()
         auto conn = std::make_shared<BodyConn>();
         conn->session = new KIMAP::Session(m_credentials.host,
                                            quint16(m_credentials.port), this);
+        TlsExceptions::install(conn->session, {QStringLiteral("imap"), m_credentials.host,
+            m_credentials.user, m_credentials.port, m_credentials.security}, m_credentials.imapTlsException);
         m_bodyPool.append(conn);
         const auto drop = [this, conn] {
             retireSession(conn->session);
@@ -1892,6 +1899,8 @@ void ImapBackend::sendMessage(const QByteArray &raw, const QString &from,
 {
     auto *session = new KSmtp::Session(m_credentials.smtpHost,
                                        quint16(m_credentials.smtpPort), this);
+    TlsExceptions::install(session, {QStringLiteral("smtp"), m_credentials.smtpHost,
+        m_credentials.user, m_credentials.smtpPort, m_credentials.smtpSecurity}, m_credentials.smtpTlsException);
     switch (m_credentials.smtpSecurity) {
     case 0:
         session->setEncryptionMode(KSmtp::Session::TLS);
@@ -1907,17 +1916,33 @@ void ImapBackend::sendMessage(const QByteArray &raw, const QString &from,
     // Called exactly once, however the attempt ends, and always closes the
     // session: an SMTP connection left open holds a socket for nothing.
     auto finish = std::make_shared<std::function<void(Error, const QString &)>>();
-    *finish = [session, done](Error error, const QString &message) {
+    const auto finished = std::make_shared<bool>(false);
+    const auto awaitingHandshake = std::make_shared<bool>(true);
+    *finish = [session, done, finished](Error error, const QString &message) {
+        if (*finished) return;
+        *finished = true;
+        const QPointer<KSmtp::Session> guard(session);
         if (done)
             done(error, message);
-        session->quit();
-        session->deleteLater();
+        if (guard) {
+            if (error != Error::Connection) guard->quit();
+            guard->deleteLater();
+        }
     };
+    connect(session, &KSmtp::Session::connectionError, session, [finish, awaitingHandshake](const QString &error) {
+        if (*awaitingHandshake) (*finish)(Error::Connection, error);
+    });
 
     connect(session, &KSmtp::Session::stateChanged, this,
-            [this, session, raw, from, recipients, finish](KSmtp::Session::State state) {
+            [this, session, raw, from, recipients, finish, awaitingHandshake, finished](KSmtp::Session::State state) {
+                if (*finished) return;
+                if (state == KSmtp::Session::Disconnected) {
+                    if (*awaitingHandshake) (*finish)(Error::Connection, tr("SMTP connection closed."));
+                    return;
+                }
                 if (state != KSmtp::Session::NotAuthenticated)
                     return;
+                *awaitingHandshake = false;
                 auto *login = new KSmtp::LoginJob(session);
                 login->setUserName(m_credentials.user);
                 if (m_credentials.authType != 0) {

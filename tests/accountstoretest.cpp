@@ -24,6 +24,7 @@
 /// Exit 0 = all checks passed.
 
 #include "accountstore.h"
+#include "tlsexceptions.h"
 
 #include <QCoreApplication>
 #include <QFile>
@@ -336,6 +337,28 @@ int main(int argc, char **argv)
         s.clearTokens();
         check(s.accessToken().isEmpty() && s.refreshToken().isEmpty(),
               "tokens do not survive an account switch");
+    }
+
+    // TLS trust is per-account, survives preference rewrites, and is dropped
+    // when the endpoint changes. No wallet job is started in this test.
+    {
+        QFile::remove(path);
+        AccountStore s;
+        const QString host = QStringLiteral("imap.example.net");
+        const QString user = QStringLiteral("jane");
+        auto d = account(host, user);
+        const QString key = QStringLiteral("imapTlsException");
+        const TlsExceptions::Scope scope{QStringLiteral("imap"), host, user, 993, 0};
+        const auto record = TlsExceptions::makeRecord(scope, QString(64, u'a'));
+        d.insert(key, record);
+        s.saveDetails(-1, d);
+        check(s.details(0).value(key).toString() == record, "TLS exception is persisted");
+        s.savePrefs(0, {{QStringLiteral("signature"), QStringLiteral("updated")}});
+        check(s.details(0).value(key).toString() == record, "TLS exception survives prefs rewrite");
+        check(s.loadFields().imapTlsException == record, "TLS exception is loaded for connection");
+        d.insert(QStringLiteral("port"), 1143);
+        s.saveDetails(0, d);
+        check(s.details(0).value(key).toString().isEmpty(), "TLS exception dropped on endpoint change");
     }
 
     QFile::remove(path);

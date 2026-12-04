@@ -359,6 +359,38 @@ Item {
         check(resolved.value(QStringLiteral("name")).toString().isEmpty()
               && resolved.value(QStringLiteral("source")).toUrl().toLocalFile() == alternate,
               "toolbar receives the exact theme asset rather than an implicit fallback");
+        const auto readable = resolver.visibleIcon(QStringLiteral("settings-configure"), 22,
+                                                    Qt::white, Qt::black);
+        check(readable.value(QStringLiteral("source")).toUrl().toLocalFile() == alternate,
+              "readable colored selected-theme artwork is retained");
+        const QString identity = makeIcon(QStringLiteral("selected"), QStringLiteral("identity"), 22, Qt::black);
+        makeIcon(QStringLiteral("parent"), QStringLiteral("user-identity"), 22, Qt::yellow);
+        const auto darkIcon = resolver.visibleIcon(QStringLiteral("user-identity"), 22, Qt::white, Qt::black);
+        const auto corrected = darkIcon.value(QStringLiteral("source")).toUrl().toLocalFile();
+        const QImage correctedImage(corrected);
+        check(!correctedImage.isNull() && corrected != identity
+              && correctedImage.pixelColor(0, 0) == QColor(Qt::white),
+              "legacy account icon wins and is corrected for dark palette");
+        check(resolver.visibleIcon(QStringLiteral("user-identity"), 22, Qt::white, Qt::black) == darkIcon,
+              "repeated icon resolution reuses the rendered file");
+        const auto lightIcon = resolver.visibleIcon(QStringLiteral("user-identity"), 22, Qt::black, Qt::white);
+        check(lightIcon.value(QStringLiteral("source")).toUrl().toLocalFile() == identity,
+              "light palette preserves the original dark theme icon");
+        QImage glyph(3, 3, QImage::Format_ARGB32);
+        glyph.fill(Qt::transparent);
+        glyph.setPixelColor(1, 1, Qt::black);
+        glyph.setPixelColor(1, 2, QColor(0, 0, 0, 128));
+        const auto contrasted = ThemeIcons::ensureContrast(glyph, QColor(Qt::white), QColor(Qt::black));
+        check(contrasted.pixelColor(1, 1) == QColor(Qt::white)
+              && contrasted.pixelColor(1, 2) == QColor(255, 255, 255, 128)
+              && contrasted.pixelColor(0, 0).alpha() == 0,
+              "contrast correction preserves transparency and antialiasing");
+        check(ThemeIcons::ensureContrast(glyph, QColor(Qt::black), QColor(Qt::white)) == glyph,
+              "already readable glyph is unchanged");
+        QImage pale(2, 2, QImage::Format_ARGB32);
+        pale.fill(Qt::white);
+        check(ThemeIcons::ensureContrast(pale, QColor(Qt::black), QColor(Qt::white)).pixelColor(0, 0) == QColor(Qt::black),
+              "light-on-light artwork also gets corrected");
         QIcon::setThemeName(oldTheme);
         QIcon::setFallbackThemeName(oldFallback);
         QIcon::setThemeSearchPaths(oldRoots);

@@ -165,7 +165,11 @@ Window {
                 onTextChanged: keyModel.searchText = text
             }
             QQC2.Button {
-                icon.name: "document-import"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("document-import",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 text: "Import…"
                 onClicked: importDialog.open()
                 QQC2.ToolTip.text: "Import a key from a file — a correspondent's "
@@ -174,7 +178,11 @@ Window {
                 QQC2.ToolTip.visible: hovered
             }
             QQC2.Button {
-                icon.name: "list-add"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("list-add",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 text: "New key…"
                 onClicked: {
                     // Prefilled with the account this manager belongs to when
@@ -188,7 +196,11 @@ Window {
                 QQC2.ToolTip.visible: hovered
             }
             QQC2.Button {
-                icon.name: "view-refresh"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("view-refresh",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 display: QQC2.AbstractButton.IconOnly
                 text: "Reload"
                 enabled: !Pgp.busy
@@ -214,7 +226,11 @@ Window {
                 onAccepted: if (text.trim() !== "") Pgp.lookupWkd(text.trim())
             }
             QQC2.Button {
-                icon.name: "search"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("search",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 text: "Look up"
                 enabled: lookupField.text.trim() !== "" && !Pgp.busy
                 onClicked: Pgp.lookupWkd(lookupField.text.trim())
@@ -307,7 +323,9 @@ Window {
                         spacing: Kirigami.Units.largeSpacing
 
                         Kirigami.Icon {
-                            source: keyDelegate.secret ? "user-identity" : "application-pgp-keys"
+                            source: ThemeIcons.visibleGlyph(keyDelegate.secret ? "user-identity" : "application-pgp-keys",
+                                Kirigami.Units.iconSizes.medium, Kirigami.Theme.textColor,
+                                Kirigami.Theme.backgroundColor)
                             implicitWidth: Kirigami.Units.iconSizes.medium
                             implicitHeight: Kirigami.Units.iconSizes.medium
                             opacity: keyDelegate.bad ? 0.5 : 1.0
@@ -370,7 +388,11 @@ Window {
                         }
 
                         QQC2.ToolButton {
-                            icon.name: "document-save-as"
+                            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("document-save-as",
+                                Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                                Kirigami.Theme.backgroundColor)
+                            icon.name: resolvedThemeIcon.name
+                            icon.source: resolvedThemeIcon.source
                             display: QQC2.AbstractButton.IconOnly
                             text: "Export"
                             onClicked: {
@@ -381,7 +403,11 @@ Window {
                             QQC2.ToolTip.visible: hovered
                         }
                         QQC2.ToolButton {
-                            icon.name: "edit-delete"
+                            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-delete",
+                                Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                                Kirigami.Theme.backgroundColor)
+                            icon.name: resolvedThemeIcon.name
+                            icon.source: resolvedThemeIcon.source
                             display: QQC2.AbstractButton.IconOnly
                             text: "Delete"
                             // Own keys are not deletable here on purpose: see
@@ -485,7 +511,11 @@ Window {
                 // overwrites the binding below. This menu is shared by every
                 // row, so the next key it opened on inherited the last one's
                 // tick — two levels appearing set at once.
-                icon.name: trustMenu.ownerTrust === modelData ? "dialog-ok" : ""
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon(trustMenu.ownerTrust === modelData ? "dialog-ok" : "",
+                    Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 // Ultimate means "gpg should trust everything this key signs",
                 // which is only ever true of a key whose private half you hold.
                 // Hidden rather than disabled for everyone else's keys: a
@@ -499,7 +529,11 @@ Window {
         QQC2.MenuSeparator {}
         QQC2.MenuItem {
             text: "Remove trust"
-            icon.name: "edit-undo"
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-undo",
+                Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor,
+                Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
             // The way back to "nothing said", available whenever there is
             // something to undo.
             enabled: trustMenu.trustSet
@@ -535,7 +569,11 @@ Window {
         footer: QQC2.DialogButtonBox {
             QQC2.Button {
                 text: "Delete key"
-                icon.name: "edit-delete"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-delete",
+                    Kirigami.Units.iconSizes.smallMedium, Kirigami.Theme.textColor,
+                    Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
                 QQC2.DialogButtonBox.buttonRole: QQC2.DialogButtonBox.AcceptRole
             }
             QQC2.Button {

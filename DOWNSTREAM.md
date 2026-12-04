@@ -32,7 +32,27 @@ application work.
 
 ## Unreleased
 
-No changes recorded.
+- Resolve account, folder, toolbar, menu and message-status icons from the
+  active icon theme, with equivalent modern and legacy names before falling
+  back. Keep readable colored artwork; correct low-contrast glyphs to the
+  current palette while preserving transparency. Cover both light and dark
+  palettes and selected rows. Cache generated icons only for this process;
+  never modify installed themes or desktop settings. Remove toolbar icon-size
+  binding loops and add isolated icon-resolution/contrast regression tests.
+
+- Add independent IMAP and SMTP TLS certificate exceptions for password-based
+  IMAP accounts. Explicitly approve a SHA-256 leaf certificate fingerprint in
+  Settings, scoped to the saved account login, protocol, host, port and TLS mode.
+  Never exempt a changed fingerprint, expired/revoked/invalid certificate or
+  a non-allowlisted TLS error. Standard CA/hostname validation remains active.
+  Apply the exception to interactive, sync, IDLE, body-pool and inactive-account
+  connections. Report SMTP connection failures instead of leaving sends pending.
+- Debian 13 / Devuan 6 uses a guarded KIO 6.13.0 private-data compatibility
+  adapter because the public API lacks certificate accessors. Verify the loaded
+  library version and perform a local ABI sanity check; other builds stay strict.
+  No desktop certificate-store changes, no plaintext fallback, no global ignore.
+  Add libkf6kio-dev to the build image and test exception scoping and policy.
+  Live IMAP/SMTP verification is pending.
 
 ## Released changes
 

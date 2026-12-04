@@ -72,6 +72,8 @@ public:
         QString smtpHost;      ///< IMAP only — JMAP submits over its own API
         int smtpPort = 0;
         int smtpSecurity = 0;
+        QString imapTlsException;
+        QString smtpTlsException;
     };
 
     /// The role a server assigns a mailbox, where it says so at all: RFC 6154

@@ -2,6 +2,8 @@
 #pragma once
 
 #include <QColor>
+#include <QHash>
+#include <QImage>
 #include <QFileDialog>
 #include <QFileSystemWatcher>
 #include <QMenu>
@@ -29,6 +31,15 @@ public:
     static QString findIconFile(const QString &theme, const QStringList &roots,
                                 const QStringList &names, int size);
     Q_INVOKABLE QVariantMap resolve(const QStringList &names, int size) const;
+    static QImage ensureContrast(const QImage &input, const QColor &foreground, const QColor &background);
+    Q_INVOKABLE QVariantMap visibleIcon(const QString &name, int size,
+                                        const QColor &foreground, const QColor &background) const;
+    Q_INVOKABLE QVariant visibleGlyph(const QString &name, int size,
+                                      const QColor &foreground, const QColor &background) const;
+
+private:
+    mutable QHash<QString, QVariantMap> m_visibleIcons;
+    mutable std::unique_ptr<QTemporaryDir> m_iconDirectory;
 };
 
 // The desktop QQC2 style draws using QStyle, but its Kirigami plugin gets
