@@ -171,9 +171,10 @@ public:
     /// Tokens never survive an account switch.
     void clearTokens();
     bool secretReady() const { return m_secretReady; }
+    QString secretError() const { return m_secretError; }
     /// Declares the secret settled without a wallet read — a local archive
     /// owns none, and a password handed in for this session is already here.
-    void markSecretReady() { m_secretReady = true; }
+    void markSecretReady() { m_secretError.clear(); m_secretReady = true; }
     /// Takes \a password as this session's secret outright, abandoning any
     /// wallet read still in flight for the account being left. An empty
     /// password is the local-archive case: there is nothing to look up.
@@ -204,6 +205,7 @@ private:
     QString m_refreshToken;
     QString m_accessToken;
     QDateTime m_accessTokenExpiry;
+    QString m_secretError;
     bool m_secretReady = false; ///< wallet lookup finished (or not needed)
     int m_walletGen = 0; ///< invalidates in-flight wallet reads on account switch
 };

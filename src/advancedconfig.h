@@ -112,13 +112,16 @@ public:
     /// an empty value means "forget it". A function rather than a QtKeychain
     /// call here because this file links into a dozen test binaries that have
     /// no wallet — main() installs the real one.
-    using SecretSink = std::function<void(const QString &walletKey, const QString &value)>;
+    using SecretSink = std::function<bool(const QString &walletKey, const QString &value)>;
     static void setSecretSink(SecretSink sink);
     /// Moves any secret already sitting in the file into the wallet and
     /// rewrites the file with placeholders. Called once at startup, after the
     /// sink is installed, so a hand-edited file does not keep a secret on disk
     /// until the next save. The only rewrite this class does on its own.
     void sweepSecrets();
+    // Internal migration helpers; no plaintext is exposed as a QML property.
+    static QString scrubForMigration(const QString &text, QHash<QString, QString> *secrets);
+    bool commitMigratedSecrets(const QString &expected, const QString &scrubbed);
 
     // --- editor support -------------------------------------------------
     /// Syntax and schema problems in \a candidate, worst first. Fatal syntax

@@ -36,6 +36,27 @@ No changes recorded.
 
 ## Released changes
 
+### v3.9.6 - KeePassXC credential backend and migration
+
+Release: [v3.9.6](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.6).
+
+- Add a selectable credential backend (system wallet via QtKeychain or
+  KeePassXC Browser Integration). Keep browser pairing independent of both
+  stores. Detect running/activatable KWallet and Secret Service endpoints.
+  Route account passwords, JMAP tokens, foreground/background OAuth refresh
+  tokens and custom OAuth client secrets through the selected backend. Keep
+  OAuth access tokens in memory and GnuPG keys in their existing keyring.
+- Migrate known Mailove credential keys to KeePassXC or back to the system
+  wallet: serialize other credential jobs, copy without replacing differing
+  destination values, verify read-back, require confirmation that the KeePassXC database was
+  saved, then persist the backend selection.
+  Keep source wallet/database entries for recovery; replace legacy plaintext
+  settings with references after verified copies. Refuse ambiguous legacy
+  credentials and inaccessible stores; no fallback or automatic source purge.
+  Browser entries use unique reserved .invalid URLs and dedicated group/entry
+  checks. Save the KeePassXC database after migration. Live Qt/KeePassXC
+  verification and interactive migration testing are pending.
+
 ### v3.9.5 - Independent KeePassXC pairing
 
 Release: [v3.9.5](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.5).

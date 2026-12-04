@@ -5,7 +5,7 @@
 
 #include <QRegularExpression>
 
-#include <qt6keychain/keychain.h>
+#include "credentialstore.h"
 
 static const auto kWalletService = QStringLiteral("mailove");
 static const auto kWalletKey = QStringLiteral("imap-password");
@@ -406,6 +406,32 @@ AccountStore::SaveResult AccountStore::saveDetails(int index, const QVariantMap 
         ? d.value(QStringLiteral("local")).toBool()
         : (wasLocal && trimmedHost.isEmpty());
 
+    // Keep an existing custom OAuth client registration when the ordinary
+    // account UI does not edit it. New/changed client secrets belong in the
+    // selected store, never in the account array after a successful write.
+    const bool sameIdentity = result.existed
+        && sessionNow.value(QStringLiteral("user")).toString() == trimmedUser
+        && sessionNow.value(QStringLiteral("host")).toString() == trimmedHost;
+    const QString clientId = d.value(QStringLiteral("clientId"),
+        sameIdentity ? sessionNow.value(QStringLiteral("clientId")) : QVariant()).toString();
+    QString clientSecret = d.value(QStringLiteral("clientSecret"),
+        sameIdentity ? sessionNow.value(QStringLiteral("clientSecret")) : QVariant()).toString();
+    const QString marker = CredentialStore::clientSecretMarker();
+    if (clientSecret == marker && !sameIdentity) {
+        Q_EMIT errorOccurred(tr("A saved OAuth client secret cannot be moved to another account without supplying it again."));
+        return result;
+    }
+    if (auto *store = CredentialStore::instance(); store && !stillLocal) {
+        const bool removeSecret = clientSecret.isEmpty() && sameIdentity
+            && sessionNow.value(QStringLiteral("clientSecret")).toString() == marker;
+        if ((!clientSecret.isEmpty() && clientSecret != marker) || removeSecret) {
+            if (!store->storeChecked(CredentialStore::clientSecretKey(trimmedUser, trimmedHost), clientSecret)) {
+                Q_EMIT errorOccurred(tr("Could not save the OAuth client secret. Account settings were not changed."));
+                return result;
+            }
+            if (!clientSecret.isEmpty()) clientSecret = marker;
+        }
+    }
     s.beginWriteArray(QStringLiteral("accounts"), qMax(count, index + 1));
     s.setArrayIndex(index);
     s.setValue(QStringLiteral("host"), trimmedHost);
@@ -431,9 +457,8 @@ AccountStore::SaveResult AccountStore::saveDetails(int index, const QVariantMap 
     // account written before tokens existed meant.
     s.setValue(QStringLiteral("bearerAuth"),
                d.value(QStringLiteral("bearerAuth"), false).toBool());
-    s.setValue(QStringLiteral("clientId"), d.value(QStringLiteral("clientId")).toString());
-    s.setValue(QStringLiteral("clientSecret"),
-               d.value(QStringLiteral("clientSecret")).toString());
+    s.setValue(QStringLiteral("clientId"), clientId);
+    s.setValue(QStringLiteral("clientSecret"), clientSecret);
     s.setValue(QStringLiteral("signature"), d.value(QStringLiteral("signature")).toString());
     s.setValue(QStringLiteral("htmlMail"), d.value(QStringLiteral("htmlMail"), true).toBool());
     s.setValue(QStringLiteral("local"), stillLocal);
@@ -459,13 +484,20 @@ AccountStore::SaveResult AccountStore::saveDetails(int index, const QVariantMap 
 
     if (authType == 0) {
         if (!password.isEmpty() && savePassword) {
-            auto *write = new QKeychain::WritePasswordJob(kWalletService, this);
+            auto *write = new SecretStore::WritePasswordJob(kWalletService, this);
             write->setKey(walletKeyFor(trimmedUser, trimmedHost));
             write->setTextData(password);
+            connect(write, &SecretStore::Job::finished, this, [this, write] {
+                if (write->error()) Q_EMIT errorOccurred(tr("Could not remember the credential: %1").arg(write->errorString()));
+            });
             write->start();
         } else if (!savePassword) {
-            auto *del = new QKeychain::DeletePasswordJob(kWalletService, this);
+            auto *del = new SecretStore::DeletePasswordJob(kWalletService, this);
             del->setKey(walletKeyFor(trimmedUser, trimmedHost));
+            connect(del, &SecretStore::Job::finished, this, [this, del] {
+                if (del->error() && del->error() != SecretStore::EntryNotFound)
+                    Q_EMIT errorOccurred(tr("Could not remove the remembered credential: %1").arg(del->errorString()));
+            });
             del->start();
         }
     }
@@ -534,9 +566,14 @@ int AccountStore::remove(int index)
     const QString delUser = accounts.at(index).value(QStringLiteral("user")).toString();
     const QString delHost = accounts.at(index).value(QStringLiteral("host")).toString();
     for (const QString &key : {walletKeyFor(delUser, delHost),
-                               oauthWalletKeyFor(delUser, delHost)}) {
-        auto *del = new QKeychain::DeletePasswordJob(kWalletService, this);
+                               oauthWalletKeyFor(delUser, delHost),
+                               CredentialStore::clientSecretKey(delUser, delHost)}) {
+        auto *del = new SecretStore::DeletePasswordJob(kWalletService, this);
         del->setKey(key);
+        connect(del, &SecretStore::Job::finished, this, [this, del] {
+            if (del->error() && del->error() != SecretStore::EntryNotFound)
+                Q_EMIT errorOccurred(tr("Could not remove an account credential: %1").arg(del->errorString()));
+        });
         del->start();
     }
 
@@ -595,6 +632,7 @@ bool AccountStore::move(int from, int to)
 void AccountStore::setSessionSecret(const QString &password)
 {
     ++m_walletGen; // cancel any in-flight wallet read
+    m_secretError.clear();
     m_password = password;
     m_secretReady = true;
 }
@@ -624,6 +662,7 @@ void AccountStore::readSecret(const AccountConfig &cfg)
 {
     m_password.clear();
     m_refreshToken.clear();
+    m_secretError.clear();
     m_secretReady = false;
     const int gen = ++m_walletGen;
 
@@ -636,13 +675,17 @@ void AccountStore::readSecret(const AccountConfig &cfg)
 
     // OAuth accounts keep a refresh token in the wallet instead of a password.
     if (cfg.authType != 0) {
-        auto *read = new QKeychain::ReadPasswordJob(kWalletService, this);
+        auto *read = new SecretStore::ReadPasswordJob(kWalletService, this);
         read->setKey(oauthWalletKeyFor(cfg.user, cfg.host));
-        connect(read, &QKeychain::Job::finished, this, [this, read, gen, finish] {
+        connect(read, &SecretStore::Job::finished, this, [this, read, gen, finish] {
             if (gen != m_walletGen)
                 return;
             if (!read->error())
                 m_refreshToken = read->textData();
+            else if (CredentialStore::usesKeepassxc() && read->error() != SecretStore::EntryNotFound) {
+                m_secretError = read->errorString();
+                Q_EMIT errorOccurred(m_secretError);
+            }
             finish();
         });
         read->start();
@@ -650,9 +693,9 @@ void AccountStore::readSecret(const AccountConfig &cfg)
     }
 
     const AccountConfig captured = cfg;
-    auto *read = new QKeychain::ReadPasswordJob(kWalletService, this);
+    auto *read = new SecretStore::ReadPasswordJob(kWalletService, this);
     read->setKey(walletKeyFor(cfg.user, cfg.host));
-    connect(read, &QKeychain::Job::finished, this, [this, read, gen, finish, captured] {
+    connect(read, &SecretStore::Job::finished, this, [this, read, gen, finish, captured] {
         if (gen != m_walletGen)
             return;
         if (!read->error()) {
@@ -660,16 +703,26 @@ void AccountStore::readSecret(const AccountConfig &cfg)
             finish();
             return;
         }
-        if (read->error() != QKeychain::EntryNotFound) {
-            qWarning() << "mailove: wallet read failed:" << read->errorString();
+        if (read->error() != SecretStore::EntryNotFound) {
+            qWarning() << "mailove: credential read failed:" << read->errorString();
+            if (CredentialStore::usesKeepassxc()) {
+                m_secretError = read->errorString();
+                Q_EMIT errorOccurred(m_secretError);
+            }
+            finish();
+            return;
+        }
+        // The KeePassXC migration resolves the unscoped legacy key explicitly.
+        // Do not accidentally offer another account's legacy password.
+        if (CredentialStore::usesKeepassxc()) {
             finish();
             return;
         }
         // Single-account era stored the password under a fixed key. Read it
         // once and re-store it under the per-account key.
-        auto *legacy = new QKeychain::ReadPasswordJob(kWalletService, this);
+        auto *legacy = new SecretStore::ReadPasswordJob(kWalletService, this);
         legacy->setKey(kWalletKey);
-        connect(legacy, &QKeychain::Job::finished, this,
+        connect(legacy, &SecretStore::Job::finished, this,
                 [this, legacy, gen, finish, captured] {
             if (gen != m_walletGen)
                 return;
@@ -686,13 +739,13 @@ void AccountStore::readSecret(const AccountConfig &cfg)
 
 void AccountStore::writeSecretToWallet(const AccountConfig &cfg)
 {
-    auto *write = new QKeychain::WritePasswordJob(kWalletService, this);
+    auto *write = new SecretStore::WritePasswordJob(kWalletService, this);
     write->setKey(walletKeyFor(cfg.user, cfg.host));
     write->setTextData(m_password);
-    connect(write, &QKeychain::Job::finished, this, [this, write] {
+    connect(write, &SecretStore::Job::finished, this, [this, write] {
         if (write->error()) {
             Q_EMIT errorOccurred(
-                tr("Could not store the password in the system wallet: %1")
+                tr("Could not store the password in the selected credential backend: %1")
                     .arg(write->errorString()));
             return;
         }

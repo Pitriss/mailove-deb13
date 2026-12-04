@@ -5,6 +5,7 @@
 
 #include <QAtomicInt>
 #include <QMutex>
+#include <QMap>
 #include <QWaitCondition>
 #include <QDateTime>
 #include <QList>
@@ -334,6 +335,8 @@ public:
     Q_INVOKABLE void saveAccountPrefs(int index, const QVariantMap &details);
     Q_INVOKABLE void removeAccount(int index);
     QString oauthSignInUrl() const;
+    // C++ migration snapshot only: never expose tokens as QML properties.
+    QMap<QString, QString> refreshCredentialSnapshot() const;
     /// Signs the active OAuth account in again without launching a browser:
     /// starts a fresh interactive sign-in (whatever refresh token is stored)
     /// and puts its link on the clipboard. For when the default browser is
@@ -1084,6 +1087,7 @@ private:
     /// advanced-settings one (secret from the wallet, hence asynchronous),
     /// else the built-in. One answer for the foreground and the poll.
     void resolveOAuthClient(int authType, const QString &ownId, const QString &ownSecret,
+                            const QString &ownSecretKey,
                             const std::function<void(const QString &, const QString &)> &ready);
     /// Second half of one account's check: the mail behind the counts. Syncs
     /// whatever is newer than the cache into every folder of a background

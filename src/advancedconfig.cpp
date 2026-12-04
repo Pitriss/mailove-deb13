@@ -721,6 +721,27 @@ QString AdvancedConfig::scrubSecrets(const QString &text, QHash<QString, QString
     return changed ? lines.join(u'\n') : text;
 }
 
+QString AdvancedConfig::scrubForMigration(const QString &text, QHash<QString, QString> *secrets)
+{
+    return scrubSecrets(text, secrets);
+}
+
+bool AdvancedConfig::commitMigratedSecrets(const QString &expected, const QString &scrubbed)
+{
+    QFile current(filePath());
+    if (!current.open(QIODevice::ReadOnly) || QString::fromUtf8(current.readAll()) != expected)
+        return false;
+    current.close();
+    QSaveFile file(filePath());
+    const QByteArray bytes = scrubbed.toUtf8();
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+        return false;
+    load();
+    Q_EMIT textChanged();
+    Q_EMIT reloaded();
+    return true;
+}
+
 void AdvancedConfig::sweepSecrets()
 {
     // From the file, not from what was loaded earlier: the point of the sweep
@@ -736,8 +757,12 @@ void AdvancedConfig::sweepSecrets()
                   int(relayed.size()));
         return;
     }
-    for (auto it = relayed.cbegin(); it != relayed.cend(); ++it)
-        gSecretSink(it.key(), it.value());
+    for (auto it = relayed.cbegin(); it != relayed.cend(); ++it) {
+        if (!gSecretSink(it.key(), it.value())) {
+            qWarning("advanced: credential backend refused a secret; original file retained");
+            return;
+        }
+    }
     if (scrubbed == m_text)
         return;
     const QString path = filePath();
@@ -1126,18 +1151,19 @@ QString AdvancedConfig::save(const QString &candidate)
     // to anyone who looks. No file is also exactly the state a fresh install
     // is in, so "cleared it" and "never touched it" end up the same.
     if (text.isEmpty()) {
-        if (QFile::exists(path) && !QFile::remove(path))
-            return QStringLiteral("cannot remove %1").arg(path);
-        // The wallet entries go with it. Nothing can reach them once the keys
+        // The credential entries go with it. Nothing can reach them once the keys
         // that named them are gone — the client id beside a secret went with
         // the same delete — so leaving them would only be a secret nobody can
         // use and nobody knows is there.
         if (gSecretSink) {
             for (int n = 0; n < kSchemaCount; ++n) {
-                if (kSchema[n].type == Type::Secret)
-                    gSecretSink(walletKeyFor(QString::fromLatin1(kSchema[n].key)), QString());
+                if (kSchema[n].type == Type::Secret
+                        && !gSecretSink(walletKeyFor(QString::fromLatin1(kSchema[n].key)), QString()))
+                    return QStringLiteral("credential backend refused deletion; settings file retained");
             }
         }
+        if (QFile::exists(path) && !QFile::remove(path))
+            return QStringLiteral("cannot remove %1").arg(path);
         m_text.clear();
         apply({});
         qCDebug(logAdvanced, "advanced: save() emptied — %s removed", qUtf8Printable(path));
@@ -1146,6 +1172,12 @@ QString AdvancedConfig::save(const QString &candidate)
         return {};
     }
 
+    // Do not replace the only copy of a typed secret with @wallet until
+    // the selected credential backend has acknowledged the write.
+    for (auto it = relayed.cbegin(); it != relayed.cend(); ++it) {
+        if (!gSecretSink(it.key(), it.value()))
+            return QStringLiteral("credential backend refused the secret; settings file retained");
+    }
     QDir().mkpath(QFileInfo(path).path());
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
@@ -1156,9 +1188,6 @@ QString AdvancedConfig::save(const QString &candidate)
     file.write(text.toUtf8());
     if (!file.commit())
         return QStringLiteral("cannot write %1: %2").arg(path, file.errorString());
-
-    for (auto it = relayed.cbegin(); it != relayed.cend(); ++it)
-        gSecretSink(it.key(), it.value());
 
     m_text = text;
     apply(resolve(parse(text).raw, nullptr, nullptr));

@@ -55,7 +55,7 @@
 #include <kmime/types.h>
 #include <kmime/util.h>
 
-#include <qt6keychain/keychain.h>
+#include "credentialstore.h"
 
 
 #include <QMimeDatabase>
@@ -482,6 +482,11 @@ MailClient::MailClient(QObject *parent)
         if (!m_connectWhenReady)
             return;
         m_connectWhenReady = false;
+        if (!m_accounts.secretError().isEmpty()) {
+            setBusy(false);
+            setStatus(tr("Credential backend unavailable"));
+            return;
+        }
         connectAccount();
     });
     connect(&m_accounts, &AccountStore::errorOccurred, this, &MailClient::errorOccurred);
@@ -1471,7 +1476,8 @@ void MailClient::loadAccount()
     // Pre-wallet builds kept the password base64-encoded in the config file.
     // Moving it into the wallet is what wipes it.
     QString legacy;
-    if (m_accounts.takeLegacySecret(&legacy)) {
+    if ((!CredentialStore::usesKeepassxc() || (m_accounts.count() == 1 && m_acct.authType == 0))
+            && m_accounts.takeLegacySecret(&legacy)) {
         m_accounts.setPassword(legacy);
         m_accounts.markSecretReady();
         m_accounts.writeSecretToWallet(m_acct);
@@ -1593,6 +1599,8 @@ void MailClient::observeNotificationHeaders(MailBackend *backend, const QString 
 void MailClient::saveAccountDetails(int index, const QVariantMap &d)
 {
     const AccountStore::SaveResult saved = m_accounts.saveDetails(index, d);
+    if (saved.index < 0)
+        return; // a credential write was refused; do not reconnect to a phantom account
 
     // Reconnecting is the right answer to a changed server, a new password or
     // a different account — and the wrong one to a changed signature, which
@@ -4873,9 +4881,12 @@ void MailClient::acquireToken(std::function<void(bool, const QString &)> done)
                     if (!refreshToken.isEmpty()
                         && refreshToken != m_accounts.refreshToken()) {
                         m_accounts.setRefreshToken(refreshToken);
-                        auto *write = new QKeychain::WritePasswordJob(kWalletService, this);
+                        auto *write = new SecretStore::WritePasswordJob(kWalletService, this);
                         write->setKey(oauthWalletKey());
                         write->setTextData(refreshToken);
+                        connect(write, &SecretStore::Job::finished, this, [this, write] {
+                            if (write->error()) Q_EMIT errorOccurred(tr("OAuth sign-in succeeded, but its refresh token could not be saved: %1").arg(write->errorString()));
+                        });
                         write->start();
                     }
                     // A connected backend holds the credentials it was
@@ -4903,7 +4914,7 @@ void MailClient::acquireToken(std::function<void(bool, const QString &)> done)
             if (std::exchange(m_refreshInFlight, false)
                 && !m_accounts.refreshToken().isEmpty()) {
                 m_accounts.setRefreshToken(QString());
-                auto *del = new QKeychain::DeletePasswordJob(kWalletService, this);
+                auto *del = new SecretStore::DeletePasswordJob(kWalletService, this);
                 del->setKey(oauthWalletKey());
                 del->start();
             }
@@ -4917,6 +4928,17 @@ void MailClient::acquireToken(std::function<void(bool, const QString &)> done)
 
     setBusy(true);
     const auto start = [this, provider](const QString &id, const QString &secret) {
+        if (id.isEmpty()) {
+            const QString error = tr("Could not read the OAuth client credential. Unlock the selected credential backend and retry.");
+            m_tokenInFlight = false;
+            m_refreshInFlight = false;
+            m_signInLinkOnly = false;
+            setBusy(false);
+            setStatus(tr("Credential backend unavailable"));
+            finishTokenWaiters(false, error);
+            Q_EMIT errorOccurred(error);
+            return;
+        }
         const bool linkOnly = std::exchange(m_signInLinkOnly, false);
         if (!linkOnly && !m_accounts.refreshToken().isEmpty()) {
             setStatus(tr("Refreshing sign-in"));
@@ -4938,7 +4960,8 @@ void MailClient::acquireToken(std::function<void(bool, const QString &)> done)
         }
     };
 
-    resolveOAuthClient(m_acct.authType, m_acct.clientId, m_acct.clientSecret, start);
+    resolveOAuthClient(m_acct.authType, m_acct.clientId, m_acct.clientSecret,
+                       CredentialStore::clientSecretKey(m_acct.user, m_acct.host), start);
 }
 
 QString MailClient::oauthSignInUrl() const
@@ -4971,10 +4994,28 @@ void MailClient::copyOAuthSignInLink()
     });
 }
 
+QMap<QString, QString> MailClient::refreshCredentialSnapshot() const
+{
+    if (m_acct.local || m_acct.authType == 0 || m_accounts.refreshToken().isEmpty())
+        return {};
+    return {{AccountStore::oauthWalletKeyFor(m_acct.user, m_acct.host), m_accounts.refreshToken()}};
+}
+
 void MailClient::resolveOAuthClient(
     int authType, const QString &ownId, const QString &ownSecret,
+    const QString &ownSecretKey,
     const std::function<void(const QString &, const QString &)> &ready)
 {
+    if (!ownId.isEmpty() && ownSecret == CredentialStore::clientSecretMarker()) {
+        auto *read = new SecretStore::ReadPasswordJob(kWalletService, this);
+        read->setKey(ownSecretKey);
+        connect(read, &SecretStore::Job::finished, this, [read, ownId, ready] {
+            if (read->error() || read->textData().isEmpty()) ready({}, {});
+            else ready(ownId, read->textData());
+        });
+        read->start();
+        return;
+    }
     // Built-in desktop-client IDs so sign-in needs no manual setup (same
     // publicly-documented installed-app credentials Thunderbird ships; a
     // clientId in the account config overrides them).
@@ -4999,12 +5040,15 @@ void MailClient::resolveOAuthClient(
             // it put it there. Absent is normal — most installed-app
             // registrations have no secret — so a failed lookup carries on
             // without one.
-            auto *read = new QKeychain::ReadPasswordJob(kWalletService, this);
+            auto *read = new SecretStore::ReadPasswordJob(kWalletService, this);
             read->setKey(AdvancedConfig::walletKeyFor(
                 gmail ? QStringLiteral("oauth/googleClientSecret")
                       : QStringLiteral("oauth/microsoftClientSecret")));
-            connect(read, &QKeychain::Job::finished, this, [read, clientId, ready] {
-                ready(clientId, read->error() ? QString() : read->textData());
+            connect(read, &SecretStore::Job::finished, this, [read, clientId, ready] {
+                if (CredentialStore::usesKeepassxc() && read->error() && read->error() != SecretStore::EntryNotFound)
+                    ready({}, {});
+                else
+                    ready(clientId, read->error() ? QString() : read->textData());
             });
             read->start();
             return;
@@ -5036,7 +5080,15 @@ void MailClient::connectAccount()
     if (!m_accounts.secretReady()) {
         // Wallet lookup still in flight — connect as soon as it lands.
         m_connectWhenReady = true;
-        setStatus(tr("Waiting for wallet"));
+        setStatus(tr("Waiting for credential backend"));
+        return;
+    }
+    if (!m_accounts.secretError().isEmpty()) {
+        // A locked vault is not a missing token. On an explicit reconnect,
+        // retry the store instead of falling through to a fresh OAuth login.
+        m_connectWhenReady = true;
+        setStatus(tr("Waiting for credential backend"));
+        m_accounts.readSecret(m_acct);
         return;
     }
     if (m_acct.authType != 0) {
@@ -6365,11 +6417,11 @@ void MailClient::pollAccount(const QVariantMap &account, const std::function<voi
     // OAuth accounts keep a refresh token rather than a password; renew it
     // silently, exactly as the foreground connection does.
     if (authType != 0) {
-        auto *read = new QKeychain::ReadPasswordJob(kWalletService, this);
+        auto *read = new SecretStore::ReadPasswordJob(kWalletService, this);
         // Must match oauthWalletKey(): the token is stored per user@host, not
         // under the cache key, which for an imported account differs.
         read->setKey(QStringLiteral("oauth-refresh:") + user + QLatin1Char('@') + host);
-        connect(read, &QKeychain::Job::finished, this,
+        connect(read, &SecretStore::Job::finished, this,
                 [this, read, account, key, connectWith, done] {
             if (read->error() || read->textData().isEmpty()) {
                 qCWarning(logUnread) << "background poll:" << key
@@ -6384,12 +6436,23 @@ void MailClient::pollAccount(const QVariantMap &account, const std::function<voi
             resolveOAuthClient(
                 authType, account.value(QStringLiteral("clientId")).toString(),
                 account.value(QStringLiteral("clientSecret")).toString(),
-                [this, authType, refreshToken, key, connectWith,
+                CredentialStore::clientSecretKey(account.value(QStringLiteral("user")).toString(),
+                                                 account.value(QStringLiteral("host")).toString()),
+                [this, authType, refreshToken, key, connectWith, account,
                  done](const QString &clientId, const QString &clientSecret) {
+                if (clientId.isEmpty()) { done(); return; }
+                const QString refreshKey = AccountStore::oauthWalletKeyFor(
+                    account.value(QStringLiteral("user")).toString(), account.value(QStringLiteral("host")).toString());
                 auto *oauth = new OAuthHelper(this);
                 connect(oauth, &OAuthHelper::tokensReady, this,
-                        [oauth, connectWith](const QString &accessToken, const QString &,
+                        [this, oauth, connectWith, refreshToken, refreshKey](const QString &accessToken, const QString &newRefresh,
                                              const QDateTime &) {
+                    if (!newRefresh.isEmpty() && newRefresh != refreshToken) {
+                        auto *write = new SecretStore::WritePasswordJob(kWalletService, this);
+                        write->setKey(refreshKey);
+                        write->setTextData(newRefresh);
+                        write->start();
+                    }
                     oauth->deleteLater();
                     connectWith(accessToken);
                 });
@@ -6409,9 +6472,9 @@ void MailClient::pollAccount(const QVariantMap &account, const std::function<voi
         return;
     }
 
-    auto *read = new QKeychain::ReadPasswordJob(kWalletService, this);
+    auto *read = new SecretStore::ReadPasswordJob(kWalletService, this);
     read->setKey(AccountStore::walletKeyFor(user, host));
-    connect(read, &QKeychain::Job::finished, this, [read, key, connectWith, done] {
+    connect(read, &SecretStore::Job::finished, this, [read, key, connectWith, done] {
         if (read->error()) {
             qCWarning(logUnread) << "background poll:" << key
                                  << "skipped — the wallet gave no password:"

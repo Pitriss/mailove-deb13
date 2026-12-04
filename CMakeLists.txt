@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-set(MAILOVE_BUILD_VERSION "3.9.5" CACHE STRING "Downstream version (release tag without v)")
+set(MAILOVE_BUILD_VERSION "3.9.6" CACHE STRING "Downstream version (release tag without v)")
 set(_mailove_version_component "(0|[1-9][0-9]?[0-9]?[0-9]?)")
 if(NOT MAILOVE_BUILD_VERSION MATCHES "^${_mailove_version_component}\\.${_mailove_version_component}\\.${_mailove_version_component}$")
     message(FATAL_ERROR "MAILOVE_BUILD_VERSION must be X.Y.Z (no fourth version component)")
@@ -75,6 +75,8 @@ qt_add_executable(mailove
     src/newmailnotifier.h
     src/keepassxcbrowser.cpp
     src/keepassxcbrowser.h
+    src/credentialstore.cpp
+    src/credentialstore.h
     src/advancedconfig.cpp
     src/advancedconfig.h
     src/demomode.cpp
@@ -700,10 +702,13 @@ set(_mailove_tests attachmenttest viewertest cssegresstest sanitizertest updatec
 # AccountStore writes secrets; the test itself never starts a wallet job.
 qt_add_executable(accountstoretest tests/accountstoretest.cpp
     src/accountstore.cpp src/accountstore.h
+    src/credentialstore.cpp src/credentialstore.h
+    src/keepassxcbrowser.cpp src/keepassxcbrowser.h
+    src/advancedconfig.cpp src/advancedconfig.h
     src/mailbackend.h)
 target_include_directories(accountstoretest PRIVATE src)
 target_link_libraries(accountstoretest PRIVATE
-    Qt6::Core Qt6::Network Qt6Keychain::Qt6Keychain KPim6::Mime)
+    Qt6::Core Qt6::Network Qt6::DBus Qt6Keychain::Qt6Keychain KPim6::Mime)
 set_target_properties(accountstoretest PROPERTIES RUNTIME_OUTPUT_DIRECTORY tests)
 
 # The attachment split/restore pair the offline cache is built on. Needs

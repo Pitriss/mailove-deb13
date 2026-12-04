@@ -7,6 +7,7 @@
 #include <QString>
 #include <QTimer>
 #include <memory>
+#include <functional>
 
 class QProcess;
 
@@ -35,6 +36,13 @@ public:
     Q_INVOKABLE void connectOrTest();
     Q_INVOKABLE void forgetLocal();
 
+    enum class CredentialOp { Read, Write, Remove };
+    enum class CredentialResult { Ok, Missing, Error };
+    using CredentialDone = std::function<void(CredentialResult, const QString &, const QString &)>;
+    // Internal C++ API only. No secret is exposed to QML.
+    void requestCredential(CredentialOp op, const QString &key, const QString &value,
+                           bool copyOnly, CredentialDone done);
+
 Q_SIGNALS:
     void changed();
 
@@ -51,6 +59,20 @@ private:
     void stopProxy();
     void setStatus(const QString &status);
     bool validRecord() const;
+    enum class CredentialPhase { Initial, BeforeMutation, VerifyWrite, VerifyRemoval };
+    QString credentialUrl() const;
+    QString credentialIndexKey() const;
+    void lookupCredential();
+    void recheckCredential(CredentialPhase phase);
+    void credentialAfterCheck();
+    void credentialMissing();
+    void receiveCredential(const QString &action, const QJsonObject &data);
+    void finishCredential(CredentialResult result, const QString &value, const QString &message);
+    CredentialDone m_credentialDone;
+    CredentialOp m_credentialOp = CredentialOp::Read;
+    CredentialPhase m_credentialPhase = CredentialPhase::Initial;
+    QString m_credentialKey, m_credentialValue, m_credentialUuid;
+    bool m_copyOnly = false;
 
     std::unique_ptr<Crypto> m_crypto;
     QProcess *m_proxy = nullptr;

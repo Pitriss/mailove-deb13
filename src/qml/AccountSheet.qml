@@ -1250,8 +1250,8 @@ Item {
                 visible: sheet.passwordAccount
                 Kirigami.FormData.label: ""
                 text: sheet.bearerAuth
-                    ? "Remember token (stored in KWallet / system keyring)"
-                    : "Remember password (stored in KWallet / system keyring)"
+                    ? "Remember token (" + (Credentials.backend === "keepassxc" ? "KeePassXC" : "system wallet") + ")"
+                    : "Remember password (" + (Credentials.backend === "keepassxc" ? "KeePassXC" : "system wallet") + ")"
                 checked: true
             }
 
@@ -2525,7 +2525,7 @@ Item {
                     QQC2.Button {
                         text: KeePassXC.paired ? "Test connection" : "Connect to KeePassXC"
                         icon.name: "network-connect"
-                        enabled: !KeePassXC.busy
+                        enabled: !Credentials.busy
                         onClicked: KeePassXC.connectOrTest()
                     }
                     QQC2.BusyIndicator {
@@ -2545,7 +2545,7 @@ Item {
                 QQC2.Button {
                     text: "Forget local connection..."
                     icon.name: "network-disconnect"
-                    enabled: !KeePassXC.busy
+                    enabled: !Credentials.busy && Credentials.backend !== "keepassxc"
                     onClicked: forgetKeepassDialog.open()
                 }
                 Kirigami.Separator {
@@ -2553,8 +2553,77 @@ Item {
                     Kirigami.FormData.isSection: true
                 }
                 QQC2.Label {
+                    Kirigami.FormData.label: "Selected backend:"
+                    text: Credentials.backend === "keepassxc" ? "KeePassXC" : "System wallet (QtKeychain)"
+                }
+                QQC2.Label {
+                    Kirigami.FormData.label: "Detected services:"
                     Layout.maximumWidth: Kirigami.Units.gridUnit * 26
-                    text: "Pairing and group verification only. Mail passwords, API tokens and OAuth credentials still use their current storage. No credentials are migrated or removed by this test. The browser association itself is stored in a separate local file (mode 0600), independently of any mail credential storage method."
+                    text: Credentials.detected
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                }
+                QQC2.Button {
+                    text: "Detect backends"
+                    icon.name: "view-refresh"
+                    enabled: !Credentials.migrating
+                    onClicked: Credentials.refreshDetection()
+                }
+                QQC2.Button {
+                    text: Credentials.backend === "keepassxc" ? "Use system wallet without migration..." : "Use KeePassXC without migration..."
+                    enabled: !Credentials.busy && (Credentials.backend === "keepassxc" || KeePassXC.paired)
+                    onClicked: switchCredentialDialog.open()
+                }
+                QQC2.Button {
+                    text: "Migrate all to KeePassXC..."
+                    icon.name: "document-import"
+                    enabled: !Credentials.busy && KeePassXC.paired && Credentials.backend !== "keepassxc"
+                    onClicked: { migrateCredentialDialog.targetBackend = "keepassxc"; migrateCredentialDialog.open() }
+                }
+                QQC2.Button {
+                    text: "Save current OAuth sign-in to KeePassXC"
+                    visible: Credentials.backend === "keepassxc"
+                    enabled: !Credentials.busy && KeePassXC.paired
+                    onClicked: Credentials.storeCurrentOAuth()
+                }
+                QQC2.Button {
+                    text: "Migrate all to system wallet..."
+                    visible: Credentials.backend === "keepassxc"
+                    enabled: !Credentials.busy && KeePassXC.paired
+                    onClicked: { migrateCredentialDialog.targetBackend = "system"; migrateCredentialDialog.open() }
+                }
+                QQC2.Button {
+                    visible: Credentials.waitingForSave
+                    text: "KeePassXC database saved - finish migration"
+                    icon.name: "dialog-ok"
+                    onClicked: Credentials.finishAfterSave()
+                }
+                QQC2.Button {
+                    visible: Credentials.waitingForSave
+                    text: "Cancel migration"
+                    onClicked: Credentials.cancelAfterCopy()
+                }
+                QQC2.BusyIndicator {
+                    running: Credentials.migrating && !Credentials.waitingForSave
+                    visible: running
+                    implicitWidth: Kirigami.Units.gridUnit * 2
+                    implicitHeight: implicitWidth
+                }
+                QQC2.Label {
+                    Kirigami.FormData.label: "Storage status:"
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 26
+                    text: Credentials.status
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                }
+                QQC2.Label {
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 26
+                    text: "Migration copies Mailove's known account passwords, API tokens and saved OAuth secrets, verifies the destination, and then switches the backend. Old wallet/database copies are retained. Save KeePassXC and confirm before the backend switches; restart Mailove afterwards. No other application's entries are migrated."
+                    wrapMode: Text.Wrap
+                }
+                QQC2.Label {
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 26
+                    text: "Browser pairing is independent of the selected credential backend. If the selected backend is locked or unavailable, Mailove does not fall back to another store."
                     wrapMode: Text.Wrap
                 }
             }
@@ -2563,6 +2632,33 @@ Item {
         } // StackLayout
         } // content RowLayout
 
+        QQC2.Dialog {
+            id: switchCredentialDialog
+            title: "Change credential backend without migration?"
+            modal: true
+            anchors.centerIn: QQC2.Overlay.overlay
+            width: Math.min(sheet.width, Kirigami.Units.gridUnit * 30)
+            standardButtons: QQC2.Dialog.Ok | QQC2.Dialog.Cancel
+            contentItem: QQC2.Label {
+                text: "The existing credentials stay where they are. Newly saved credentials will use the selected backend. Existing accounts may need to sign in again. Restart Mailove after switching."
+                wrapMode: Text.Wrap
+            }
+            onAccepted: Credentials.selectBackend(Credentials.backend === "keepassxc" ? "system" : "keepassxc")
+        }
+        QQC2.Dialog {
+            id: migrateCredentialDialog
+            property string targetBackend: "keepassxc"
+            title: targetBackend === "keepassxc" ? "Migrate all to KeePassXC?" : "Migrate all to system wallet?"
+            modal: true
+            anchors.centerIn: QQC2.Overlay.overlay
+            width: Math.min(sheet.width, Kirigami.Units.gridUnit * 30)
+            standardButtons: QQC2.Dialog.Ok | QQC2.Dialog.Cancel
+            contentItem: QQC2.Label {
+                text: "Unlock the source and destination stores and keep the associated KeePassXC database selected. Mailove will copy and verify its own saved credentials; conflicting values stop migration. Original wallet/database entries will not be deleted. For KeePassXC, save the database and confirm before the backend switches."
+                wrapMode: Text.Wrap
+            }
+            onAccepted: Credentials.migrateAll(targetBackend)
+        }
         QQC2.Dialog {
             id: forgetKeepassDialog
             title: "Forget KeePassXC connection?"

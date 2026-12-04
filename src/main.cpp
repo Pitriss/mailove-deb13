@@ -22,7 +22,7 @@
 #include <QQuickStyle>
 #include <QtGlobal>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
-#include <qt6keychain/keychain.h>
+#include "credentialstore.h"
 
 #include "advancedconfig.h"
 #include "demomode.h"
@@ -501,17 +501,10 @@ int main(int argc, char *argv[])
     // have none — so the one wallet write it needs is handed to it here, and
     // the sweep below moves anything a hand-edited file is already holding
     // before the first read of that file can see it.
-    AdvancedConfig::setSecretSink([](const QString &walletKey, const QString &value) {
-        if (value.isEmpty()) {
-            auto *del = new QKeychain::DeletePasswordJob(QStringLiteral("mailove"), qApp);
-            del->setKey(walletKey);
-            del->start();
-            return;
-        }
-        auto *write = new QKeychain::WritePasswordJob(QStringLiteral("mailove"), qApp);
-        write->setKey(walletKey);
-        write->setTextData(value);
-        write->start();
+    KeepassxcBrowser keepassxc;
+    CredentialStore credentials(&keepassxc);
+    AdvancedConfig::setSecretSink([&credentials](const QString &walletKey, const QString &value) {
+        return credentials.storeChecked(walletKey, value);
     });
     AdvancedConfig::instance().sweepSecrets();
     qCDebug(logTrace, "boot: advanced settings %lld ms", boot.restart());
@@ -520,6 +513,7 @@ int main(int argc, char *argv[])
     qCDebug(logTrace, "boot: viewer scheme handler %lld ms", boot.restart());
 
     MailClient client;
+    credentials.setSessionSource([&client] { return client.refreshCredentialSnapshot(); });
     qCDebug(logTrace, "boot: MailClient %lld ms", boot.restart());
     // Links from this launch's command line wait in the client until the
     // window takes them; later launches' links arrive through the socket.
@@ -559,9 +553,9 @@ int main(int argc, char *argv[])
     QObject::connect(&client, &MailClient::newInboxMessage,
                      &notifications, &NewMailNotifier::enqueue);
     qmlRegisterType<NativeChrome>("Mailove.Core", 1, 0, "NativeChrome");
-    KeepassxcBrowser keepassxc;
     QQmlApplicationEngine engine;
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "KeePassXC", &keepassxc);
+    qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "Credentials", &credentials);
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "SystemTray", &tray);
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "DesktopNotifications", &notifications);
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "ImportFolderPicker", &importFolderPicker);

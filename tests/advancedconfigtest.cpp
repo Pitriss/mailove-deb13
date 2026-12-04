@@ -195,6 +195,7 @@ int main(int argc, char **argv)
                 wallet.remove(key);
             else
                 wallet.insert(key, value);
+            return true;
         });
         const QString withSecret =
             QStringLiteral("[oauth]\ngoogleClientId = mine.apps.googleusercontent.com\n"
@@ -240,6 +241,11 @@ int main(int argc, char **argv)
         check(wallet.value(QStringLiteral("advanced/oauth/microsoftClientSecret"))
                   == QLatin1String("s3cret"),
               "and into the wallet instead");
+        AdvancedConfig::setSecretSink([](const QString &, const QString &) { return false; });
+        const QString beforeFailure = cfg.text();
+        check(!cfg.save(QStringLiteral("[oauth]\ngoogleClientSecret = not-stored\n")).isEmpty(),
+              "backend failure refuses the save");
+        check(cfg.text() == beforeFailure, "failed credential write preserves the previous settings");
         AdvancedConfig::setSecretSink({});
         check(!cfg.save(QStringLiteral("[oauth]\ngoogleClientSecret = nope\n")).isEmpty(),
               "with no wallet the save is refused, not silently blanked");

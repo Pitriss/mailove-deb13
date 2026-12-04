@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "keepassxcbrowser.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -16,6 +17,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstring>
+#include <utility>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -298,7 +300,7 @@ void KeepassxcBrowser::connectOrTest()
     setStatus(tr("Reading the local browser association..."));
     const AssociationRead result = readAssociation(m_record);
     if (result == AssociationRead::Missing) {
-        if (!m_associationName.isEmpty() || !m_groupName.isEmpty()) {
+        if (m_credentialDone || !m_associationName.isEmpty() || !m_groupName.isEmpty()) {
             fail(tr("No independent association file found. Forget the old connection and authorize Mailove again."));
             return;
         }
@@ -378,7 +380,9 @@ void KeepassxcBrowser::send(const QString &action, QJsonObject payload, bool enc
         fail(tr("Could not send the KeePassXC request."));
         return;
     }
-    const bool approval = action == QStringLiteral("associate") || action == QStringLiteral("create-new-group");
+    const bool approval = action == QStringLiteral("associate") || action == QStringLiteral("create-new-group")
+        || action == QStringLiteral("get-logins") || action == QStringLiteral("set-login")
+        || action == QStringLiteral("delete-entry");
     m_timeout.start(approval ? ApprovalTimeout : RequestTimeout);
 }
 
@@ -428,6 +432,12 @@ void KeepassxcBrowser::receive(const QJsonObject &response)
     m_pendingAction.clear();
     if (response.contains("errorCode")) {
         const int error = response.value("errorCode").toVariant().toInt();
+        // Browser API code 15 may mean absent OR filtered/denied. A known or
+        // pending entry is never recreated on that ambiguous response.
+        if (m_credentialDone && action == QStringLiteral("get-logins") && error == 15) {
+            credentialMissing();
+            return;
+        }
         fail(tr("KeePassXC rejected %1 (error %2). Check the database and approval dialogs.").arg(action).arg(error));
         return;
     }
@@ -509,6 +519,8 @@ void KeepassxcBrowser::receive(const QJsonObject &response)
         }
         m_groupsVerified = true;
         testAssociation();
+    } else if (m_credentialDone) {
+        receiveCredential(action, data);
     } else {
         fail(tr("Unsupported KeePassXC response."));
     }
@@ -524,6 +536,10 @@ void KeepassxcBrowser::saveVerified()
 {
     if (!validRecord()) {
         fail(tr("The browser association record is incomplete."));
+        return;
+    }
+    if (m_credentialDone) {
+        credentialAfterCheck();
         return;
     }
     stopProxy();
@@ -583,6 +599,11 @@ void KeepassxcBrowser::forgetLocal()
 
 void KeepassxcBrowser::fail(const QString &reason)
 {
+    if (m_credentialDone) {
+        qWarning().noquote() << "KeePassXC:" << reason;
+        finishCredential(CredentialResult::Error, {}, reason);
+        return;
+    }
     const bool newPair = m_newPair;
     stopProxy();
     m_record = {};
@@ -616,4 +637,233 @@ void KeepassxcBrowser::stopProxy()
     m_clientId.clear();
     m_pendingAction.clear();
     m_buffer.clear();
+}
+
+// A different URL for every logical credential and every association. No web
+// requests are made to these reserved .invalid names. This limits the browser
+// lookup to entries created for this installation, not ordinary web logins.
+QString KeepassxcBrowser::credentialUrl() const
+{
+    const QByteArray identity = m_record.value("group").toString().toUtf8()
+        + '\0' + m_credentialKey.toUtf8();
+    const auto digest = QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex();
+    // Distinct registrable domains, not subdomains of one domain (KeePassXC
+    // may also search the base domain when there is no exact URL match).
+    return QStringLiteral("https://mailove-%1.invalid/")
+        .arg(QString::fromLatin1(digest.left(48)));
+}
+
+QString KeepassxcBrowser::credentialIndexKey() const
+{
+    const auto digest = QCryptographicHash::hash(m_credentialKey.toUtf8(),
+                                                 QCryptographicHash::Sha256).toHex();
+    return QStringLiteral("keepassxc/entryIndex/%1/%2")
+        .arg(m_record.value("group").toString(), QString::fromLatin1(digest));
+}
+
+void KeepassxcBrowser::requestCredential(CredentialOp op, const QString &key,
+                                       const QString &value, bool copyOnly,
+                                       CredentialDone done)
+{
+    if (m_busy || !paired() || key.isEmpty()) {
+        done(CredentialResult::Error, {}, tr("KeePassXC is busy or is not paired."));
+        return;
+    }
+    m_credentialOp = op;
+    m_credentialPhase = CredentialPhase::Initial;
+    m_credentialKey = key;
+    m_credentialValue = value;
+    m_credentialUuid.clear();
+    m_copyOnly = copyOnly;
+    m_credentialDone = std::move(done);
+    connectOrTest();
+}
+
+void KeepassxcBrowser::lookupCredential()
+{
+    const QJsonArray keys{QJsonObject{{"id", m_record.value("id")},
+                                      {"key", m_record.value("key")}}};
+    const QString url = credentialUrl();
+    send(QStringLiteral("get-logins"), {{"id", m_record.value("id")}, {"keys", keys},
+                                       {"url", url}, {"submitUrl", url}});
+}
+
+void KeepassxcBrowser::recheckCredential(CredentialPhase phase)
+{
+    m_credentialPhase = phase;
+    m_groupsVerified = false;
+    testAssociation();
+}
+
+void KeepassxcBrowser::credentialAfterCheck()
+{
+    if (m_credentialPhase != CredentialPhase::BeforeMutation) {
+        lookupCredential();
+        return;
+    }
+    if (m_credentialOp == CredentialOp::Remove) {
+        send(QStringLiteral("delete-entry"), {{"uuid", m_credentialUuid}});
+        return;
+    }
+    if (m_credentialUuid.isEmpty()) {
+        // A crash or uncertain reply after creation must not result in a new
+        // duplicate every time the application retries. This is metadata only.
+        QSettings settings(QStringLiteral("mailove"), QStringLiteral("mailove"));
+        settings.setValue(credentialIndexKey(), QStringLiteral("pending"));
+        settings.sync();
+        if (settings.status() != QSettings::NoError) {
+            fail(tr("Could not record the pending KeePassXC entry creation."));
+            return;
+        }
+    }
+    // Encode values with braces (KeePassXC expands placeholders) and values
+    // starting with our encoding marker. Ordinary passwords/tokens stay human
+    // readable in the encrypted database. Encoding is not encryption.
+    QString stored = m_credentialValue;
+    const QString marker = QStringLiteral("mailove-b64:");
+    if (stored.contains(u'{') || stored.contains(u'}') || stored.startsWith(marker))
+        stored = marker + QString::fromLatin1(stored.toUtf8().toBase64());
+    const QString url = credentialUrl();
+    QJsonObject payload{{"id", m_record.value("id")}, {"url", url}, {"submitUrl", url},
+                        {"login", m_credentialKey}, {"password", stored},
+                        {"group", m_record.value("group")}, {"groupUuid", m_record.value("groupUuid")},
+                        {"downloadFavicon", QStringLiteral("false")}};
+    if (!m_credentialUuid.isEmpty())
+        payload.insert("uuid", m_credentialUuid);
+    send(QStringLiteral("set-login"), payload);
+}
+
+void KeepassxcBrowser::credentialMissing()
+{
+    const QSettings settings(QStringLiteral("mailove"), QStringLiteral("mailove"));
+    const QString known = settings.value(credentialIndexKey()).toString();
+    if (m_credentialPhase == CredentialPhase::VerifyRemoval) {
+        QSettings writable(QStringLiteral("mailove"), QStringLiteral("mailove"));
+        writable.remove(credentialIndexKey());
+        writable.sync();
+        if (writable.status() != QSettings::NoError) {
+            fail(tr("Entry removal was acknowledged but its local index could not be cleared."));
+            return;
+        }
+        finishCredential(CredentialResult::Ok, {}, tr("KeePassXC entry removed."));
+        return;
+    }
+    if (m_credentialPhase == CredentialPhase::VerifyWrite || !known.isEmpty()) {
+        fail(tr("The expected KeePassXC entry is missing or access was denied. Check the dedicated group; no duplicate will be created."));
+        return;
+    }
+    if (m_credentialOp == CredentialOp::Write) {
+        recheckCredential(CredentialPhase::BeforeMutation);
+        return;
+    }
+    finishCredential(CredentialResult::Missing, {}, tr("No matching Mailove credential was returned by KeePassXC."));
+}
+
+void KeepassxcBrowser::receiveCredential(const QString &action, const QJsonObject &data)
+{
+    if (action == QStringLiteral("set-login")) {
+        if (data.value("hash") != m_record.value("hash") || data.value("error").toString() != QStringLiteral("success")) {
+            fail(tr("KeePassXC did not confirm the credential write in the associated database."));
+            return;
+        }
+        recheckCredential(CredentialPhase::VerifyWrite);
+        return;
+    }
+    if (action == QStringLiteral("delete-entry")) {
+        recheckCredential(CredentialPhase::VerifyRemoval);
+        return;
+    }
+    if (action != QStringLiteral("get-logins") || data.value("hash") != m_record.value("hash")
+            || data.value("id") != m_record.value("id") || !data.value("entries").isArray()) {
+        fail(tr("Invalid KeePassXC credential response or database mismatch."));
+        return;
+    }
+    const QJsonArray entries = data.value("entries").toArray();
+    QJsonObject match;
+    for (const auto &entry : entries) {
+        const auto object = entry.toObject();
+        if (object.value("login").toString() != m_credentialKey
+                || object.value("group") != m_record.value("group")) {
+            // Never mutate an ordinary web login or an entry outside our group.
+            fail(tr("KeePassXC returned an entry outside the expected Mailove credential scope."));
+            return;
+        }
+        if (!match.isEmpty()) {
+            fail(tr("Duplicate Mailove credential entries found. Resolve the duplicate in KeePassXC first."));
+            return;
+        }
+        match = object;
+    }
+    if (match.isEmpty()) {
+        credentialMissing();
+        return;
+    }
+    if (m_credentialPhase == CredentialPhase::VerifyRemoval) {
+        fail(tr("The removed KeePassXC credential is still visible."));
+        return;
+    }
+    const QString uuid = match.value("uuid").toString();
+    QSettings settings(QStringLiteral("mailove"), QStringLiteral("mailove"));
+    const QString known = settings.value(credentialIndexKey()).toString();
+    if (!hexId(uuid, 32) || !match.value("password").isString()
+            || (!known.isEmpty() && known != QStringLiteral("pending") && known != uuid)
+            || (!m_credentialUuid.isEmpty() && m_credentialUuid != uuid)) {
+        fail(tr("The KeePassXC entry identifier changed or its credential is invalid."));
+        return;
+    }
+    QString value = match.value("password").toString();
+    const QString marker = QStringLiteral("mailove-b64:");
+    if (value.startsWith(marker)) {
+        const QByteArray encoded = value.mid(marker.size()).toLatin1();
+        const auto decoded = QByteArray::fromBase64Encoding(encoded, QByteArray::AbortOnBase64DecodingErrors);
+        if (!decoded || QString::fromUtf8(decoded.decoded).toUtf8() != decoded.decoded) {
+            fail(tr("Invalid encoded KeePassXC credential."));
+            return;
+        }
+        value = QString::fromUtf8(decoded.decoded);
+    }
+    if (value.isEmpty()) {
+        fail(tr("KeePassXC returned an empty credential."));
+        return;
+    }
+    m_credentialUuid = uuid;
+    settings.setValue(credentialIndexKey(), uuid);
+    settings.sync();
+    if (settings.status() != QSettings::NoError) {
+        fail(tr("Could not save the local KeePassXC entry identifier."));
+        return;
+    }
+    if (m_credentialOp == CredentialOp::Read) {
+        finishCredential(CredentialResult::Ok, value, tr("KeePassXC credential read."));
+    } else if (m_credentialOp == CredentialOp::Write) {
+        if (value == m_credentialValue) {
+            finishCredential(CredentialResult::Ok, {}, tr("KeePassXC credential write verified by read-back."));
+        } else if (m_copyOnly || m_credentialPhase == CredentialPhase::VerifyWrite) {
+            fail(tr("The destination already has a different credential, or read-back did not match. No source was deleted."));
+        } else {
+            recheckCredential(CredentialPhase::BeforeMutation);
+        }
+    } else {
+        recheckCredential(CredentialPhase::BeforeMutation);
+    }
+}
+
+void KeepassxcBrowser::finishCredential(CredentialResult result, const QString &value, const QString &message)
+{
+    auto done = std::move(m_credentialDone);
+    m_credentialDone = {};
+    stopProxy();
+    m_record = {};
+    m_credentialValue.clear();
+    m_credentialKey.clear();
+    m_credentialUuid.clear();
+    m_busy = false;
+    m_verified = result != CredentialResult::Error;
+    m_newPair = false;
+    m_groupsVerified = false;
+    setStatus(message);
+    // A caller may enqueue another request from its callback; finish the
+    // current transaction completely before giving control back to it.
+    if (done)
+        done(result, value, message);
 }
