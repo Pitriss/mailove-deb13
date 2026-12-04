@@ -780,6 +780,12 @@ Item {
     }
 
     ColorDialog {
+        id: trayBadgeColorDialog
+        title: "Unread badge color"
+        onAccepted: sheet.setUi("trayUnreadBadgeColor", selectedColor.toString())
+    }
+
+    ColorDialog {
         id: scaleColorDialog
         property int scaleIndex: 0
         onAccepted: sheet.setUi("scaleColor" + scaleIndex, selectedColor.toString())
@@ -836,7 +842,7 @@ Item {
             }
             QQC2.ItemDelegate {
                 Layout.fillWidth: true
-                text: "System tray"
+                text: "Tray & notifications"
                 icon.name: "preferences-desktop-notification"
                 highlighted: sheet.page === 6
                 onClicked: sheet.page = 6
@@ -2315,13 +2321,39 @@ Item {
             source: "AdvancedSheet.qml"
         }
 
-        // --- Page 6: System tray ---
+        // --- Page 6: System tray and notifications ---
         QQC2.ScrollView {
             id: trayScroll
             Layout.fillWidth: true
             Layout.fillHeight: true
             contentWidth: availableWidth
             clip: true
+
+            // The account list may be reordered; persist stable account
+            // identities, not the current positions of their checkboxes.
+            function mutedAccounts() {
+                if (!sheet.ui)
+                    return []
+                try {
+                    const parsed = JSON.parse(sheet.ui.notifyMutedAccounts)
+                    return Array.isArray(parsed) ? parsed : []
+                } catch (error) {
+                    return []
+                }
+            }
+            function setAccountNotifications(key, enabled) {
+                if (!sheet.ui || key.length === 0)
+                    return
+                const muted = mutedAccounts()
+                const index = muted.indexOf(key)
+                if (enabled && index >= 0)
+                    muted.splice(index, 1)
+                else if (!enabled && index < 0)
+                    muted.push(key)
+                else
+                    return
+                sheet.setUi("notifyMutedAccounts", JSON.stringify(muted))
+            }
 
             Kirigami.FormLayout {
                 width: trayScroll.availableWidth
@@ -2349,10 +2381,104 @@ Item {
                     QQC2.ToolTip.text: "Unread Inbox messages across all mail accounts"
                     QQC2.ToolTip.visible: hovered
                 }
+                RowLayout {
+                    Kirigami.FormData.label: "Unread badge color:"
+                    enabled: sheet.ui ? sheet.ui.useSystemTray && sheet.ui.trayUnreadCount : false
+                    spacing: Kirigami.Units.smallSpacing
+                    Rectangle {
+                        Layout.preferredWidth: Kirigami.Units.gridUnit * 1.5
+                        Layout.preferredHeight: Kirigami.Units.gridUnit * 1.2
+                        radius: height / 2
+                        color: SystemTray.unreadBadgeColor
+                        border.color: Kirigami.Theme.textColor
+                        border.width: 1
+                    }
+                    QQC2.Button {
+                        text: "Pick…"
+                        icon.name: "color-picker"
+                        onClicked: {
+                            trayBadgeColorDialog.selectedColor = SystemTray.unreadBadgeColor
+                            trayBadgeColorDialog.open()
+                        }
+                    }
+                    QQC2.Button {
+                        text: "Reset"
+                        icon.name: "edit-clear"
+                        QQC2.ToolTip.text: "Restore the original red badge"
+                        QQC2.ToolTip.visible: hovered
+                        onClicked: sheet.setUi("trayUnreadBadgeColor", "")
+                    }
+                }
                 QQC2.Label {
                     Layout.maximumWidth: Kirigami.Units.gridUnit * 24
                     visible: sheet.ui && sheet.ui.useSystemTray && !SystemTray.available
                     text: "No system tray is available. The window will close normally."
+                    wrapMode: Text.Wrap
+                }
+
+                Kirigami.Separator {
+                    Kirigami.FormData.label: "Desktop notifications"
+                    Kirigami.FormData.isSection: true
+                }
+                QQC2.CheckBox {
+                    text: "Notify when new unread mail arrives in Inbox"
+                    checked: sheet.ui ? sheet.ui.notifyNewMail : false
+                    onToggled: sheet.setUi("notifyNewMail", checked)
+                }
+                QQC2.CheckBox {
+                    text: "Show account name"
+                    enabled: sheet.ui ? sheet.ui.notifyNewMail : false
+                    checked: sheet.ui ? sheet.ui.notifyAccount : false
+                    onToggled: sheet.setUi("notifyAccount", checked)
+                }
+                QQC2.CheckBox {
+                    text: "Show sender"
+                    enabled: sheet.ui ? sheet.ui.notifyNewMail : false
+                    checked: sheet.ui ? sheet.ui.notifySender : false
+                    onToggled: sheet.setUi("notifySender", checked)
+                }
+                QQC2.CheckBox {
+                    text: "Show subject"
+                    enabled: sheet.ui ? sheet.ui.notifyNewMail : false
+                    checked: sheet.ui ? sheet.ui.notifySubject : false
+                    onToggled: sheet.setUi("notifySubject", checked)
+                }
+                QQC2.CheckBox {
+                    text: "Group messages arriving together"
+                    enabled: sheet.ui ? sheet.ui.notifyNewMail : false
+                    checked: sheet.ui ? sheet.ui.notifyGrouped : true
+                    onToggled: sheet.setUi("notifyGrouped", checked)
+                }
+                QQC2.Label {
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                    text: "Notifications use your desktop's notification service. They work without a tray icon. Existing mail at the first successful Inbox check is not announced. The desktop may keep a notification history."
+                    wrapMode: Text.Wrap
+                }
+                Kirigami.Separator {
+                    Kirigami.FormData.label: "Notify for accounts"
+                    Kirigami.FormData.isSection: true
+                }
+                Repeater {
+                    model: Mail.accountNames
+                    delegate: QQC2.CheckBox {
+                        required property string modelData
+                        required property int index
+                        readonly property string accountKey: Mail.notificationAccountKey(index)
+                        visible: accountKey.length > 0
+                        enabled: sheet.ui ? sheet.ui.notifyNewMail : false
+                        text: Demo.on ? Demo.text(modelData) : modelData
+                        checked: accountKey.length > 0 && trayScroll.mutedAccounts().indexOf(accountKey) < 0
+                        onToggled: trayScroll.setAccountNotifications(accountKey, checked)
+                    }
+                }
+                QQC2.Button {
+                    text: "Send test notification"
+                    onClicked: DesktopNotifications.sendTest()
+                }
+                QQC2.Label {
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                    visible: DesktopNotifications.testResult.length > 0
+                    text: DesktopNotifications.testResult
                     wrapMode: Text.Wrap
                 }
             }

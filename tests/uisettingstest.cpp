@@ -79,17 +79,30 @@ int main(int argc, char **argv)
     ui.setProperty("useSystemTray", true);
     ui.setProperty("closeToTray", true);
     ui.setProperty("trayUnreadCount", true);
+    check(ui.value(QStringLiteral("trayUnreadBadgeColor")).toString().isEmpty(),
+          QStringLiteral("unconfigured badge uses the default color"));
+    ui.setProperty("trayUnreadBadgeColor", QStringLiteral("#004400"));
     {
         UiSettings reopened;
         check(reopened.value(QStringLiteral("useSystemTray")).toBool()
               && reopened.value(QStringLiteral("closeToTray")).toBool()
               && reopened.value(QStringLiteral("trayUnreadCount")).toBool(),
               QStringLiteral("all tray settings persist immediately"));
+        check(reopened.value(QStringLiteral("trayUnreadBadgeColor")).toString() == QStringLiteral("#004400"),
+              QStringLiteral("custom unread badge color persists immediately"));
     }
     ui.setProperty("useSystemTray", false);
     check(ui.value(QStringLiteral("closeToTray")).toBool()
           && ui.value(QStringLiteral("trayUnreadCount")).toBool(),
           QStringLiteral("disabling the tray preserves the other tray preferences"));
+    check(ui.value(QStringLiteral("trayUnreadBadgeColor")).toString() == QStringLiteral("#004400"),
+          QStringLiteral("disabling the tray preserves its badge color"));
+    ui.setProperty("trayUnreadBadgeColor", QString());
+    {
+        UiSettings reopened;
+        check(reopened.value(QStringLiteral("trayUnreadBadgeColor")).toString().isEmpty(),
+              QStringLiteral("reset badge color persists"));
+    }
 
     // The clobber, exactly: change something unrelated and see whether the
     // colour is still there afterwards.

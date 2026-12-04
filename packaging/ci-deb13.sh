@@ -38,7 +38,7 @@ fi
 # Do not run network/live diagnostic tools (fidelitytool, spamtool, etc.).
 tests=(attachmenttest sanitizertest updatechecktest dkimtest rawfidelitytest
        pgpmimetest securewipetest storetest bodywritertest migrationtest journaltest
-       outboxtest diagnosticslogtest settingsbackuptest uisettingstest desktopintegrationtest
+       outboxtest diagnosticslogtest settingsbackuptest uisettingstest desktopintegrationtest nativechrometest newmailnotificationtest
        jmapsessiontest jmaprequesttest jmapbackendtest accountstoretest
        mimeutilstest demomodetest advancedconfigtest spamheuristicstest)
 work=$(mktemp -d)
@@ -51,9 +51,15 @@ for test in "${tests[@]}"; do
     home="$work/$test"
     install -d -m 700 "$home" "$home/runtime"
     echo "==> $test"
+    runner=("$bin")
+    if [[ "$test" == newmailnotificationtest ]]; then
+        # A fake notification daemon owns the well-known name only on its
+        # private bus, never on a developer's real desktop session.
+        runner=(dbus-run-session -- "$bin" --mock-dbus)
+    fi
     env HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" \
         XDG_CACHE_HOME="$home/cache" XDG_RUNTIME_DIR="$home/runtime" \
-        timeout --kill-after=10s 180s "$bin"
+        timeout --kill-after=10s 180s "${runner[@]}"
 done
 # QtWebEngine sandbox disabling is restricted to tests in this throwaway
 # container; never shipped in the application, package or desktop launcher.

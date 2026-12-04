@@ -43,6 +43,13 @@ const QList<Knob> &knobs()
         {QLatin1StringView("useSystemTray"), false},
         {QLatin1StringView("closeToTray"), false},
         {QLatin1StringView("trayUnreadCount"), false},
+        {QLatin1StringView("trayUnreadBadgeColor"), QString()}, // empty = original red
+        {QLatin1StringView("notifyNewMail"), false},
+        {QLatin1StringView("notifyAccount"), false},
+        {QLatin1StringView("notifySender"), false},
+        {QLatin1StringView("notifySubject"), false},
+        {QLatin1StringView("notifyGrouped"), true},
+        {QLatin1StringView("notifyMutedAccounts"), QStringLiteral("[]")},
         {QLatin1StringView("composeQuoteSplitReply"), 0.0},
         {QLatin1StringView("composeQuoteSplitForward"), 0.0},
         {QLatin1StringView("shortcutDelete"), QStringLiteral("Del")},

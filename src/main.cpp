@@ -9,6 +9,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QStandardPaths>
 #include <QIcon>
 #include <QCryptographicHash>
@@ -25,6 +27,8 @@
 #include "advancedconfig.h"
 #include "demomode.h"
 #include "desktopintegration.h"
+#include "nativechrome.h"
+#include "newmailnotifier.h"
 #include "avatarprovider.h"
 #include "diagnosticslog.h"
 #include "settingsbackup.h"
@@ -534,8 +538,29 @@ int main(int argc, char *argv[])
     TrayController tray(appIcon);
     ImportFolderPicker importFolderPicker;
     ThemeIcons themeIcons;
+    NewMailNotifier notifications([] {
+        const auto &ui = UiSettings::instance();
+        NewMailNotifier::Options options;
+        options.enabled = ui.value(QStringLiteral("notifyNewMail")).toBool();
+        options.showAccount = ui.value(QStringLiteral("notifyAccount")).toBool();
+        options.showSender = ui.value(QStringLiteral("notifySender")).toBool();
+        options.showSubject = ui.value(QStringLiteral("notifySubject")).toBool();
+        options.grouped = ui.value(QStringLiteral("notifyGrouped")).toBool();
+        options.redact = DemoMode::enabled();
+        const auto muted = QJsonDocument::fromJson(
+            ui.value(QStringLiteral("notifyMutedAccounts")).toString().toUtf8()).array();
+        for (const auto &entry : muted) {
+            if (entry.isString())
+                options.mutedAccounts.insert(entry.toString());
+        }
+        return options;
+    });
+    QObject::connect(&client, &MailClient::newInboxMessage,
+                     &notifications, &NewMailNotifier::enqueue);
+    qmlRegisterType<NativeChrome>("Mailove.Core", 1, 0, "NativeChrome");
     QQmlApplicationEngine engine;
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "SystemTray", &tray);
+    qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "DesktopNotifications", &notifications);
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "ImportFolderPicker", &importFolderPicker);
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "ThemeIcons", &themeIcons);
     engine.rootContext()->setContextProperty(QStringLiteral("mailoveQtRuntimeVersion"),

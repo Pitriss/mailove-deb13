@@ -54,6 +54,12 @@ public:
     ~JmapBackend() override;
 
     Protocol protocol() const override { return Protocol::Jmap; }
+    bool isInboxFolder(const QString &folder) const override
+    {
+        const QString inboxId = mailboxIdForRole(QStringLiteral("inbox"));
+        return !inboxId.isEmpty() ? mailboxId(folder) == inboxId
+                                  : MailBackend::isInboxFolder(folder);
+    }
     qint64 localKeyFor(const QString &remoteId) const override
     {
         return hashedLocalKey(remoteId);

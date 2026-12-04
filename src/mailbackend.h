@@ -110,6 +110,10 @@ public:
         /// on JMAP)
         QStringList flags;
         qint64 size = 0;
+        // Notification observation only; neither value alters the cache key
+        // or the timestamp displayed for the message.
+        qint64 notificationUidValidity = 0;
+        QDateTime notificationReceivedAt;
     };
 
     /// Why a request failed, to the extent the application acts differently on
@@ -138,6 +142,12 @@ public:
     // --- Session lifecycle -------------------------------------------------
 
     virtual Protocol protocol() const = 0;
+    // IMAP has a canonical case-insensitive INBOX; a protocol with explicit
+    // mailbox roles can identify its Inbox even when its name is localized.
+    virtual bool isInboxFolder(const QString &folder) const
+    {
+        return folder.compare(QLatin1String("INBOX"), Qt::CaseInsensitive) == 0;
+    }
     /// The local primary key for \a remoteId — the same qint64 that arrives on
     /// HeaderInfo::uid, and what MailStore rows are keyed by.
     ///
@@ -397,6 +407,9 @@ Q_SIGNALS:
     /// `destroyed` ids, IMAP's open-ended UID fetch cannot, so an empty
     /// account of what vanished is not a promise that nothing did.
     void messagesVanished(const QString &folder, const QStringList &remoteIds);
+    // IMAP SELECT/EXAMINE's server-confirmed notification baseline. Emitted
+    // before header delivery, including an empty Inbox. JMAP never emits it.
+    void inboxUidPosition(qint64 validity, qint64 nextUid);
     /// A batch of headers. Several may answer one request; completion is the
     /// request's own OpCallback, not a flag here — that is what lets a caller
     /// tell apart the several fetches that can be in flight at once (the open

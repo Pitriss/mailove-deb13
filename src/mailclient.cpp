@@ -431,12 +431,19 @@ void MailClient::connectBackend(MailBackend *backend)
                 // same cache row.
                 storeFetchedBody(folder, m_backend->localKeyFor(remoteId), message);
             });
+    connect(backend, &MailBackend::inboxUidPosition, this,
+            [this, backend](qint64 validity, qint64 nextUid) {
+                if (backend == m_backend && !m_acct.local)
+                    m_inboxArrivalTracker.imapPosition(accountKey(), validity, nextUid);
+            });
     // Headers stream in batches; the request's own callback says when a window
     // is complete, and that is where the buffer below is drained.
     connect(backend, &MailBackend::headersFetched, this,
-            [this](const QString &folder, const QList<MailBackend::HeaderInfo> &infos) {
+            [this, backend](const QString &folder, const QList<MailBackend::HeaderInfo> &infos) {
                 QList<MessageListModel::Header> rows;
                 appendScoredHeaders(rows, folder, infos, trustedAuthDomains());
+                if (backend == m_backend)
+                    observeNotificationHeaders(backend, accountKey(), folder, infos, rows);
                 m_sync->addPendingHeaders(folder, rows);
             });
     // The background connection dropping mid-fetch is the server pushing back;
@@ -1527,6 +1534,60 @@ int MailClient::unreadInboxCount() const
 QVariantMap MailClient::accountDetails(int index) const
 {
     return m_accounts.details(index);
+}
+
+QString MailClient::notificationAccountKey(int index) const
+{
+    bool local = false;
+    const QString key = m_accounts.storedKeyAt(index, &local);
+    return local ? QString() : key;
+}
+
+void MailClient::observeNotificationHeaders(MailBackend *backend, const QString &account,
+                                             const QString &folder,
+                                             const QList<MailBackend::HeaderInfo> &infos,
+                                             const QList<MessageListModel::Header> &rows)
+{
+    if (!backend || account.isEmpty() || !backend->isInboxFolder(folder)
+        || isLocalAccountKey(account) || rows.isEmpty())
+        return;
+    QHash<qint64, const MessageListModel::Header *> scored;
+    for (const auto &row : rows)
+        scored.insert(row.uid, &row);
+    QString accountLabel;
+    bool resolvedAccount = false;
+    for (const auto &info : infos) {
+        const auto *row = scored.value(info.uid, nullptr);
+        if (!row)
+            continue;
+        const bool first = backend->protocol() == MailBackend::Protocol::Imap
+            ? m_inboxArrivalTracker.observeImap(account, info.notificationUidValidity, info.uid)
+            : (info.notificationReceivedAt.isValid()
+               && m_inboxArrivalTracker.observeJmap(account, info.remoteId,
+                                                    info.notificationReceivedAt.toMSecsSinceEpoch()));
+        // Record even read, deleted, draft or spam arrivals. Marking one
+        // unread later must not turn it into a second delivery notification.
+        if (!first || row->seen || info.flags.contains(QStringLiteral("deleted"))
+            || info.flags.contains(QStringLiteral("draft"))
+            || (row->spamState < MessageListModel::SpamExempt
+                && row->spamScore >= SpamHeuristics::spamThreshold()))
+            continue;
+        if (!resolvedAccount) {
+            // Resolve once per batch, using the same display names as the
+            // folder pane. A poll that outlived account removal stays silent.
+            const QStringList names = m_accounts.names();
+            for (int i = 0; i < names.size(); ++i) {
+                if (notificationAccountKey(i) == account) {
+                    accountLabel = names.at(i);
+                    resolvedAccount = true;
+                    break;
+                }
+            }
+            if (!resolvedAccount)
+                return;
+        }
+        Q_EMIT newInboxMessage(account, accountLabel, row->from, row->subject);
+    }
 }
 
 void MailClient::saveAccountDetails(int index, const QVariantMap &d)
@@ -6414,16 +6475,29 @@ void MailClient::syncBackgroundFolders(MailBackend *backend, const QString &key,
     const QStringList authDomains =
         m_authVerification ? trustedAuthDomainsForHost(host) : QStringList();
 
+    connect(backend, &MailBackend::inboxUidPosition, this,
+            [this, key](qint64 validity, qint64 nextUid) {
+                m_inboxArrivalTracker.imapPosition(key, validity, nextUid);
+            });
     connect(backend, &MailBackend::headersFetched, this,
-            [this, rows, current, authDomains](const QString &folder,
-                                               const QList<MailBackend::HeaderInfo> &infos) {
-                if (folder == *current)
-                    appendScoredHeaders(*rows, folder, infos, authDomains);
+            [this, backend, key, rows, current, voided, authDomains](
+                const QString &folder, const QList<MailBackend::HeaderInfo> &infos) {
+                if (folder != *current)
+                    return;
+                QList<MessageListModel::Header> batch;
+                appendScoredHeaders(batch, folder, infos, authDomains);
+                if (!*voided)
+                    observeNotificationHeaders(backend, key, folder, infos, batch);
+                *rows += batch;
             });
     connect(backend, &MailBackend::folderInvalidated, this,
-            [voided, current](const QString &folder) {
-                if (folder == *current)
+            [this, backend, key, voided, current](const QString &folder) {
+                if (folder == *current) {
                     *voided = true;
+                    if (backend->protocol() == MailBackend::Protocol::Jmap
+                        && backend->isInboxFolder(folder))
+                        m_inboxArrivalTracker.jmapPosition(key, QDateTime::currentMSecsSinceEpoch(), true);
+                }
             });
 
     // One step per folder, in order. Strictly sequential: the folders of a
@@ -6470,6 +6544,9 @@ void MailClient::syncBackgroundFolders(MailBackend *backend, const QString &key,
                                                                    const QString &syncToken) {
         if (folder != *current)
             return;
+        if (!*voided && backend->protocol() == MailBackend::Protocol::Jmap
+            && backend->isInboxFolder(folder))
+            m_inboxArrivalTracker.jmapPosition(key, QDateTime::currentMSecsSinceEpoch());
         // JMAP resumes its delta from this; the UPDATE is a no-op for a folder
         // with nothing cached yet, which then simply pages the newest headers
         // below instead of asking for a delta.
@@ -7089,6 +7166,9 @@ void MailClient::applySyncToken(const QString &folder, const QString &syncToken)
 
 void MailClient::applyFolderInvalidated(const QString &folder)
 {
+    if (m_backend && m_backend->protocol() == MailBackend::Protocol::Jmap
+        && m_backend->isInboxFolder(folder))
+        m_inboxArrivalTracker.jmapPosition(accountKey(), QDateTime::currentMSecsSinceEpoch(), true);
     // Every uid in this folder has just been declared meaningless — an IMAP
     // mailbox regenerated under us, or a JMAP position the server can no
     // longer reason from. Queued changes name messages by exactly those ids,
@@ -7119,6 +7199,9 @@ void MailClient::applyMessagesVanished(const QString &folder, const QStringList 
 void MailClient::applyFolderOpened(const QString &folder, qint64 messageCount,
                                    const QString &syncToken)
 {
+    if (m_backend && !m_acct.local && m_backend->protocol() == MailBackend::Protocol::Jmap
+        && m_backend->isInboxFolder(folder))
+        m_inboxArrivalTracker.jmapPosition(accountKey(), QDateTime::currentMSecsSinceEpoch());
     m_sync->applyFolderOpened(folder, messageCount, syncToken);
     // The folder is selected on the server right now, which is the cheapest
     // moment there will ever be to ask whether the mail we still call unread

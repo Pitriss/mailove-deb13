@@ -24,6 +24,7 @@
 #include <QStringList>
 #include <QVariant>
 #include <QTextStream>
+#include <cmath>
 #include <cstdio>
 #include <limits>
 
@@ -691,10 +692,45 @@ void TrayController::setUnreadCount(int count)
     Q_EMIT unreadCountChanged();
 }
 
-QIcon TrayController::iconWithUnreadCount(const QIcon &base, int count)
+void TrayController::setUnreadBadgeColor(const QString &color)
+{
+    QColor normalized = QColor::fromString(color);
+    if (!normalized.isValid())
+        normalized = defaultUnreadBadgeColor();
+    normalized = normalized.toRgb();
+    normalized.setAlpha(255);
+    if (normalized == m_unreadBadgeColor)
+        return;
+    m_unreadBadgeColor = normalized;
+    if (m_showUnreadCount)
+        updateIcon();
+    Q_EMIT unreadBadgeColorChanged();
+}
+
+QColor TrayController::badgeTextColor(const QColor &background)
+{
+    const QColor rgb = background.isValid() ? background.toRgb() : defaultUnreadBadgeColor();
+    const auto linear = [](double channel) {
+        return channel <= 0.04045 ? channel / 12.92
+                                  : std::pow((channel + 0.055) / 1.055, 2.4);
+    };
+    const double luminance = 0.2126 * linear(rgb.redF())
+                           + 0.7152 * linear(rgb.greenF())
+                           + 0.0722 * linear(rgb.blueF());
+    // Choose the greater WCAG contrast ratio against the opaque background.
+    // This also keeps the original white text and outline on the default red.
+    return (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05)
+        ? QColor(Qt::black) : QColor(Qt::white);
+}
+
+QIcon TrayController::iconWithUnreadCount(const QIcon &base, int count,
+                                         const QColor &background)
 {
     if (base.isNull() || count <= 0)
         return base;
+    QColor fill = background.isValid() ? background.toRgb() : defaultUnreadBadgeColor();
+    fill.setAlpha(255);
+    const QColor foreground = badgeTextColor(fill);
     const QString text = count > 99 ? QStringLiteral("99+") : QString::number(count);
     QIcon result;
     // Render at each common tray size (including HiDPI), not as a tiny
@@ -713,10 +749,10 @@ QIcon TrayController::iconWithUnreadCount(const QIcon &base, int count)
         const int height = qMin(size, qMax(qRound(size * 0.56), metrics.height() + 2));
         const int width = qMin(size, qMax(height, metrics.horizontalAdvance(text) + qMax(3, size / 8)));
         const QRectF badge(size - width + 0.5, size - height + 0.5, width - 1.0, height - 1.0);
-        painter.setPen(QPen(Qt::white, qMax(1.0, size / 32.0)));
-        painter.setBrush(QColor(QStringLiteral("#b91c1c")));
+        painter.setPen(QPen(foreground, qMax(1.0, size / 32.0)));
+        painter.setBrush(fill);
         painter.drawRoundedRect(badge, height / 2.0, height / 2.0);
-        painter.setPen(Qt::white);
+        painter.setPen(foreground);
         painter.drawText(badge, Qt::AlignCenter, text);
         painter.end();
         result.addPixmap(pixmap);
@@ -726,7 +762,8 @@ QIcon TrayController::iconWithUnreadCount(const QIcon &base, int count)
 
 void TrayController::updateIcon()
 {
-    m_icon.setIcon(iconWithUnreadCount(m_baseIcon, m_showUnreadCount ? m_unreadCount : 0));
+    m_icon.setIcon(iconWithUnreadCount(m_baseIcon, m_showUnreadCount ? m_unreadCount : 0,
+                                       m_unreadBadgeColor));
     m_icon.setToolTip(m_showUnreadCount
         ? tr("Mailove - %n unread in Inbox", nullptr, m_unreadCount)
         : QStringLiteral("Mailove"));

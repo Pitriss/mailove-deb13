@@ -502,6 +502,12 @@ void JmapBackend::emitHeaders(const QString &folder, const QJsonArray &list)
         HeaderInfo info;
         info.remoteId = id;
         info.uid = hashedLocalKey(id);
+        // Server reception time, not the sender-controlled Date header and
+        // not the hash-derived synthetic UID (which has no temporal order).
+        const QString receivedAt = jmapString(object, "receivedAt");
+        info.notificationReceivedAt = QDateTime::fromString(receivedAt, Qt::ISODateWithMs);
+        if (!info.notificationReceivedAt.isValid())
+            info.notificationReceivedAt = QDateTime::fromString(receivedAt, Qt::ISODate);
         info.size = object.value(QLatin1String("size")).toInt();
         info.flags = flagsFromKeywords(object.value(QLatin1String("keywords")).toObject());
 
@@ -559,7 +565,7 @@ void JmapBackend::queryAndGet(const QString &folder, const QJsonObject &filter, 
             {QStringLiteral("properties"),
              QJsonArray{QStringLiteral("id"), QStringLiteral("blobId"),
                         QStringLiteral("size"), QStringLiteral("keywords"),
-                        QStringLiteral("headers")}}});
+                        QStringLiteral("receivedAt"), QStringLiteral("headers")}}});
 
     request->send([this, request, folder, done](Error error,
                                                 const QList<JmapRequest::Response> &responses,
@@ -641,7 +647,8 @@ void JmapBackend::fetchHeadersSince(const QString &folder, const QString &sinceR
     // an updated message that is no longer in this mailbox has left it.
     const QJsonArray properties{QStringLiteral("id"),   QStringLiteral("blobId"),
                                 QStringLiteral("size"), QStringLiteral("keywords"),
-                                QStringLiteral("mailboxIds"), QStringLiteral("headers")};
+                                QStringLiteral("mailboxIds"), QStringLiteral("receivedAt"),
+                                QStringLiteral("headers")};
     const QString createdId = request->addCall(
         QStringLiteral("Email/get"),
         QJsonObject{{QStringLiteral("accountId"), m_session->mailAccountId()},
@@ -774,6 +781,7 @@ void JmapBackend::fetchHeadersById(const QString &folder, const QStringList &rem
                                   QJsonArray{QStringLiteral("id"), QStringLiteral("blobId"),
                                              QStringLiteral("size"),
                                              QStringLiteral("keywords"),
+                                             QStringLiteral("receivedAt"),
                                              QStringLiteral("headers")}}});
 
     request->send([this, request, folder, done](Error error,

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-set(MAILOVE_BUILD_VERSION "3.9.1" CACHE STRING "Downstream version (release tag without v)")
+set(MAILOVE_BUILD_VERSION "3.9.2" CACHE STRING "Downstream version (release tag without v)")
 set(_mailove_version_component "(0|[1-9][0-9]?[0-9]?[0-9]?)")
 if(NOT MAILOVE_BUILD_VERSION MATCHES "^${_mailove_version_component}\\.${_mailove_version_component}\\.${_mailove_version_component}$")
     message(FATAL_ERROR "MAILOVE_BUILD_VERSION must be X.Y.Z (no fourth version component)")
@@ -21,7 +21,7 @@ set(CMAKE_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS
     GROUP_READ GROUP_EXECUTE
     WORLD_READ WORLD_EXECUTE)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 Sql Widgets WebEngineQuick)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 Sql Widgets WebEngineQuick DBus)
 find_package(KF6Codecs REQUIRED)
 find_package(KPim6IMAP REQUIRED)
 find_package(KPim6Mime REQUIRED)
@@ -69,6 +69,10 @@ qt_add_executable(mailove
     src/main.cpp
     src/desktopintegration.cpp
     src/desktopintegration.h
+    src/nativechrome.cpp
+    src/nativechrome.h
+    src/newmailnotifier.cpp
+    src/newmailnotifier.h
     src/advancedconfig.cpp
     src/advancedconfig.h
     src/demomode.cpp
@@ -212,6 +216,7 @@ target_link_libraries(mailove PRIVATE
     # Widgets: native file pickers, QStyle-based controls and system tray.
     Qt6::Widgets
     Qt6::WebEngineQuick
+    Qt6::DBus
     KF6::Codecs
     KPim6::IMAP
     KPim6::Mime
@@ -770,6 +775,18 @@ target_include_directories(desktopintegrationtest PRIVATE src)
 target_link_libraries(desktopintegrationtest PRIVATE
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickControls2)
 set_target_properties(desktopintegrationtest PROPERTIES RUNTIME_OUTPUT_DIRECTORY tests)
+
+qt_add_executable(nativechrometest tests/nativechrometest.cpp
+    src/nativechrome.cpp src/nativechrome.h)
+target_include_directories(nativechrometest PRIVATE src)
+target_link_libraries(nativechrometest PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickControls2)
+set_target_properties(nativechrometest PROPERTIES RUNTIME_OUTPUT_DIRECTORY tests)
+
+qt_add_executable(newmailnotificationtest tests/newmailnotificationtest.cpp
+    src/newmailnotifier.cpp src/newmailnotifier.h)
+target_include_directories(newmailnotificationtest PRIVATE src)
+target_link_libraries(newmailnotificationtest PRIVATE Qt6::Core Qt6::DBus)
+set_target_properties(newmailnotificationtest PROPERTIES RUNTIME_OUTPUT_DIRECTORY tests)
 
 qt_add_executable(securewipetest tests/securewipetest.cpp
     src/securewipe.cpp src/securewipe.h)

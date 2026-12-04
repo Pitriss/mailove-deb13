@@ -26,6 +26,7 @@
 #include "mailbackend.h"
 #include "maintenancescheduler.h"
 #include "mailstore.h"
+#include "newmailnotifier.h"
 #include "syncengine.h"
 #include "messagecontext.h"
 #include "messagepresenter.h"
@@ -309,6 +310,9 @@ public:
     bool accountPgpEncryptByDefault() const;
     bool accountPgpAutoWkd() const;
     Q_INVOKABLE QVariantMap accountDetails(int index) const;
+    // Stable preference key, not the account's reorderable list index.
+    // An imported local archive does not receive incoming mail.
+    Q_INVOKABLE QString notificationAccountKey(int index) const;
     /// Creates (index -1 or out of range) or updates an account from the same
     /// map shape accountDetails() returns (plus "password"/"savePassword"),
     /// then makes it the active one. An empty password keeps the stored one.
@@ -692,6 +696,9 @@ public:
     Q_INVOKABLE void quitWhenIndexRebuildDone() { m_quitAfterIndex = true; }
 
 Q_SIGNALS:
+    // New unread Inbox header, already deduplicated and spam-filtered.
+    void newInboxMessage(const QString &account, const QString &accountLabel,
+                         const QString &sender, const QString &subject);
     /// queueExternalMailto() has links waiting: QML opens the composer and
     /// brings the window forward.
     void externalMailtoQueued();
@@ -1331,6 +1338,12 @@ private:
     /// "Mark as spam" on the open message. Mail that is not a watched
     /// arrival is only ever re-marked, never moved.
     void rescoreWithBody(const QString &folder, qint64 uid, KMime::Message *msg);
+    // Observe scored incoming headers without changing synchronization, spam
+    // filing or the persisted mail cache. Both foreground and poll paths use it.
+    void observeNotificationHeaders(MailBackend *backend, const QString &account,
+                                    const QString &folder,
+                                    const QList<MailBackend::HeaderInfo> &infos,
+                                    const QList<MessageListModel::Header> &rows);
     /// The sync engine's arrival filter (spam/autoMove): files rows scoring at
     /// or past the threshold into the Junk folder and removes them from
     /// \a rows; remembers the under-threshold rest so a body re-score that
@@ -1505,6 +1518,7 @@ private:
     /// index too, since that is the one thing about "which account" that is
     /// itself persisted.
     AccountStore m_accounts;
+    InboxArrivalTracker m_inboxArrivalTracker;
     OAuthHelper *m_oauth = nullptr;
     /// Continuations parked on the acquisition in flight; empty when none is.
     QList<std::function<void(bool, const QString &)>> m_tokenWaiters;

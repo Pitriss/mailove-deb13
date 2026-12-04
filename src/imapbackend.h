@@ -275,6 +275,10 @@ private:
     /// a false "changed" that voided a sound cache, then a second one when
     /// the real value arrived.
     QHash<QString, qint64> m_uidValidity;
+    // Generation of the mailbox actually selected on each header connection.
+    // Unlike the per-folder cache above, these are scoped to the connection.
+    qint64 m_notificationMainValidity = 0;
+    qint64 m_notificationSyncValidity = 0;
 
     /// Runs one header FETCH on \a session, decoding each batch into
     /// HeaderInfo and emitting it. \a minUid drops entries at or below it,

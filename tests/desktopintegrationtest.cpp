@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QFileSystemModel>
 #include <QHeaderView>
+#include <QImage>
 #include <QPixmap>
 #include <QProxyStyle>
 #include <QQmlComponent>
@@ -374,6 +375,27 @@ Item {
           "positive unread count draws a badge on the tray icon");
     check(!TrayController::iconWithUnreadCount(base, 1000).pixmap(16, 16).isNull(),
           "large unread count renders at the smallest tray size");
+    const QColor bright(QStringLiteral("#ffff00"));
+    const QColor dark(QStringLiteral("#004400"));
+    const auto containsColor = [](const QImage &image, const QColor &color) {
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x)
+                if (image.pixelColor(x, y) == color)
+                    return true;
+        return false;
+    };
+    check(TrayController::badgeTextColor(bright) == QColor(Qt::black)
+          && TrayController::badgeTextColor(dark) == QColor(Qt::white)
+          && TrayController::badgeTextColor(TrayController::defaultUnreadBadgeColor()) == QColor(Qt::white),
+          "badge foreground uses the better contrast on light and dark colors");
+    const QImage lightBadge = TrayController::iconWithUnreadCount(base, 12, bright).pixmap(64, 64).toImage();
+    const QImage darkBadge = TrayController::iconWithUnreadCount(base, 12, dark).pixmap(64, 64).toImage();
+    check(containsColor(lightBadge, bright) && containsColor(lightBadge, QColor(Qt::black)),
+          "light custom badge renders the selected fill and dark foreground");
+    check(containsColor(darkBadge, dark) && containsColor(darkBadge, QColor(Qt::white)),
+          "dark custom badge renders the selected fill and light foreground");
+    check(TrayController::iconWithUnreadCount(base, 0, bright).cacheKey() == base.cacheKey(),
+          "custom badge color does not affect the unbadged icon");
     {
         TrayController tray{base};
         check(!tray.enabled() && !tray.active(), "tray is disabled by default");
@@ -381,6 +403,21 @@ Item {
         tray.setShowUnreadCount(true);
         tray.setUnreadCount(12);
         check(tray.showUnreadCount() && tray.unreadCount() == 12, "badge accepts live unread updates");
+        check(tray.unreadBadgeColor() == QStringLiteral("#b91c1c"), "badge defaults to the original red");
+        int changes = 0;
+        QObject::connect(&tray, &TrayController::unreadBadgeColorChanged, &tray, [&changes] { ++changes; });
+        tray.setUnreadBadgeColor(QStringLiteral("#80ffff00"));
+        check(tray.unreadBadgeColor() == QStringLiteral("#ffff00") && changes == 1,
+              "custom badge color is normalized to opaque RGB and notifies the UI");
+        tray.setUnreadBadgeColor(QStringLiteral("#FFFF00"));
+        check(changes == 1, "equivalent badge colors do not trigger another update");
+        tray.setUnreadBadgeColor(QStringLiteral("invalid-color"));
+        check(tray.unreadBadgeColor() == QStringLiteral("#b91c1c") && changes == 2,
+              "invalid badge color restores the original red");
+        tray.setUnreadBadgeColor(QStringLiteral("#004400"));
+        tray.setUnreadBadgeColor(QString());
+        check(tray.unreadBadgeColor() == QStringLiteral("#b91c1c") && changes == 4,
+              "resetting the badge restores the original red");
         tray.setUnreadCount(-1);
         check(tray.unreadCount() == 0, "negative unread count is clamped to zero");
         tray.setEnabled(true);

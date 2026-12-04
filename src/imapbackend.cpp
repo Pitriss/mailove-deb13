@@ -352,6 +352,8 @@ void ImapBackend::closeSessions()
     m_queuedReadWrite = false;
     m_messageCounts.clear();
     m_uidValidity.clear();
+    m_notificationMainValidity = 0;
+    m_notificationSyncValidity = 0;
     for (const auto &conn : std::as_const(m_bodyPool)) {
         retireSession(conn->session);
         conn->session.clear(); // pending lambdas hold conn; see isRetired
@@ -527,11 +529,16 @@ void ImapBackend::withSyncSession(const QString &folder,
                 if (m_syncQueuedFolder == folder)
                     m_syncQueuedFolder.clear();
                 m_syncFolder.clear();
+                m_notificationSyncValidity = 0;
     m_syncQueuedFolder.clear();
                 return;
             }
             m_syncFolder = folder;
-            m_messageCounts[folder] = static_cast<KIMAP::SelectJob *>(job)->messageCount();
+            auto *sel = static_cast<KIMAP::SelectJob *>(job);
+            m_messageCounts[folder] = sel->messageCount();
+            m_notificationSyncValidity = sel->uidValidity();
+            if (isInboxFolder(folder))
+                Q_EMIT inboxUidPosition(sel->uidValidity(), sel->nextUid());
         });
         select->start();
     }
@@ -825,6 +832,7 @@ KIMAP::SelectJob *ImapBackend::issueSelect(const QString &folder, bool readWrite
             }
             m_selectedFolder.clear();
             m_selectedReadWrite = false;
+            m_notificationMainValidity = 0;
             return;
         }
         auto *sel = static_cast<KIMAP::SelectJob *>(job);
@@ -852,6 +860,9 @@ KIMAP::SelectJob *ImapBackend::issueSelect(const QString &folder, bool readWrite
         // what it stored to notice a mailbox the server regenerated.
         m_messageCounts[folder] = sel->messageCount();
         m_uidValidity[folder] = sel->uidValidity();
+        m_notificationMainValidity = sel->uidValidity();
+        if (isInboxFolder(folder))
+            Q_EMIT inboxUidPosition(sel->uidValidity(), sel->nextUid());
     });
     select->start();
     return select;
@@ -1209,6 +1220,8 @@ void ImapBackend::runHeaderFetch(KIMAP::Session *session, const QString &folder,
                     HeaderInfo h;
                     h.uid = m.uid;
                     h.remoteId = QString::number(m.uid);
+                    h.notificationUidValidity = session == m_syncSession.data()
+                        ? m_notificationSyncValidity : m_notificationMainValidity;
                     // KIMAP's own parsed message, passed through rather than
                     // re-parsed: re-parsing one loses fidelity, and everything
                     // derived from a header is the same work whichever protocol

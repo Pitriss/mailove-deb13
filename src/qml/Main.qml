@@ -86,6 +86,12 @@ Kirigami.ApplicationWindow {
     }
     Binding {
         target: SystemTray
+        property: "unreadBadgeColor"
+        value: root.uiSettings.trayUnreadBadgeColor
+        restoreMode: Binding.RestoreNone
+    }
+    Binding {
+        target: SystemTray
         property: "unreadCount"
         value: {
             // Re-evaluate only on the existing recount/server-count and
@@ -1496,6 +1502,32 @@ Kirigami.ApplicationWindow {
         // and is always there, and Compose, Settings and opened messages join
         // it as they are created. With nothing else open there is only the
         // mail tab, and the strip stays out of the way.
+        NativeChrome {
+            id: tabFrame
+            anchors.fill: parent
+            part: NativeChrome.TabPane
+            visible: widgetStyle && tabBarLoader.active
+            readonly property bool hasPane: visible && tabBarRect.height > 0 && contentsRect.height > 0
+            tabBarRect: {
+                const bar = tabBarLoader.item
+                if (!bar || !bar.contentItem)
+                    return Qt.rect(0, 0, 0, 0)
+                const view = bar.contentItem
+                return Qt.rect(tabBarLoader.x + bar.x + view.x,
+                               tabBarLoader.y + bar.y + view.y,
+                               Math.min(view.width, view.contentWidth), view.height)
+            }
+            selectedTabRect: {
+                const bar = tabBarLoader.item
+                const tab = bar && bar.currentIndex >= 0 ? bar.itemAt(bar.currentIndex) : null
+                if (!tab || !bar.contentItem)
+                    return Qt.rect(0, 0, 0, 0)
+                const view = bar.contentItem
+                return Qt.rect(tabBarRect.x + tab.x - view.contentX,
+                               tabBarRect.y + tab.y - view.contentY,
+                               tab.width, tab.height)
+            }
+        }
         ColumnLayout {
             anchors.fill: parent
             spacing: 0
@@ -1510,57 +1542,45 @@ Kirigami.ApplicationWindow {
             // Hiding it does not stop the binding; only not having one does.
             Loader {
                 id: tabBarLoader
+                z: 1
                 Layout.fillWidth: true
+                Layout.leftMargin: tabFrame.visible ? tabFrame.frameWidth : 0
+                Layout.rightMargin: tabFrame.visible ? tabFrame.frameWidth : 0
                 Layout.preferredHeight: item ? item.implicitHeight : 0
                 active: root.tabPages.length > 1
                 sourceComponent: Component {
                 QQC2.TabBar {
                     id: tabBar
                     width: parent ? parent.width : 0
-                    // Keep the actual TabBar controls and their selection model,
-                    // but provide a connected, theme-colored tab frame.
-                    readonly property real tabHeight: Math.ceil(Math.max(
-                        Kirigami.Units.gridUnit * 2,
-                        Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing * 3))
-                    readonly property color surfaceColor: root.panelColor
-                    readonly property color stripColor: Qt.tint(surfaceColor,
-                        Qt.alpha(Kirigami.Theme.textColor, 0.04))
-                    readonly property color inactiveColor: Qt.tint(surfaceColor,
-                        Qt.alpha(Kirigami.Theme.textColor, 0.09))
-                    readonly property color edgeColor: Qt.tint(surfaceColor,
-                        Qt.alpha(Kirigami.Theme.textColor, 0.32))
-                    padding: 0
-                    topPadding: Kirigami.Units.smallSpacing
-                    spacing: 0
-                    implicitHeight: topPadding + tabHeight + bottomPadding
-
-                    // Use the real TabBar content model, without the desktop
-                    // style's native overlap or first-delegate height binding.
+                    // Retain the native TabButton background (CE_TabBarTab
+                    // in the desktop style). Only the layout is customized:
+                    // safe while empty, compact widths, native tab overlap.
+                    readonly property real overlap: Math.min(tabFrame.tabOverlap,
+                        Math.max(0, Math.floor(availableWidth / Math.max(1, count)) - 1))
+                    readonly property real maximumTabHeight: {
+                        let result = 0
+                        for (let i = 0; i < count; ++i) {
+                            const tab = itemAt(i)
+                            if (tab)
+                                result = Math.max(result, tab.implicitHeight)
+                        }
+                        return result
+                    }
+                    implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
+                                             maximumTabHeight + topPadding + bottomPadding)
                     contentItem: ListView {
-                        implicitHeight: tabBar.tabHeight
+                        implicitHeight: tabBar.maximumTabHeight
                         implicitWidth: contentWidth
                         model: tabBar.contentModel
                         currentIndex: tabBar.currentIndex
                         orientation: ListView.Horizontal
-                        spacing: 0
+                        spacing: -tabBar.overlap
                         clip: true
                         interactive: contentWidth > width
                         boundsBehavior: Flickable.StopAtBounds
                         snapMode: ListView.SnapToItem
                         highlightMoveDuration: 0
                     }
-
-                    background: Rectangle {
-                        color: tabBar.stripColor
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            height: 1
-                            color: tabBar.edgeColor
-                        }
-                    }
-
                     WheelHandler {
                         target: null
                         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -1602,51 +1622,20 @@ Kirigami.ApplicationWindow {
                             readonly property bool closable: index > 0
 
                             Accessible.name: tabButton.modelData.title
-                            implicitHeight: tabBar.tabHeight
+                            // Do not set text: the desktop background paints
+                            // its own label. Our RowLayout reserves the close
+                            // button space and draws the title exactly once.
                             width: implicitWidth
-                            leftPadding: Kirigami.Units.largeSpacing
-                            rightPadding: Kirigami.Units.largeSpacing
-                            topPadding: tabButton.checked ? 0 : 3
-                            bottomPadding: 0
+                            height: tabBar.maximumTabHeight
+                            z: checked ? 2 : 1
+                            leftPadding: tabFrame.widgetStyle
+                                         ? tabFrame.tabHorizontalPadding : Kirigami.Units.largeSpacing
+                            rightPadding: leftPadding
+                            topPadding: tabFrame.widgetStyle ? tabFrame.tabVerticalPadding : 0
+                            bottomPadding: topPadding
+                            implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
+                                implicitContentHeight + topPadding + bottomPadding)
                             hoverEnabled: true
-
-                            // The selected tab reaches the page and hides the
-                            // bottom seam; inactive tabs sit lower and keep
-                            // their bottom edge. Focus remains visible.
-                            background: Rectangle {
-                                anchors.fill: parent
-                                anchors.topMargin: tabButton.checked ? 0 : 3
-                                color: tabButton.checked ? tabBar.surfaceColor
-                                      : tabButton.hovered
-                                        ? Qt.tint(tabBar.surfaceColor,
-                                            Qt.alpha(Kirigami.Theme.highlightColor, 0.16))
-                                        : tabBar.inactiveColor
-                                border.width: 1
-                                border.color: tabButton.activeFocus
-                                              ? Kirigami.Theme.highlightColor
-                                              : tabBar.edgeColor
-
-                                Rectangle {
-                                    visible: tabButton.checked
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.leftMargin: 1
-                                    anchors.rightMargin: 1
-                                    anchors.bottom: parent.bottom
-                                    height: 1
-                                    color: tabBar.surfaceColor
-                                }
-                                Rectangle {
-                                    visible: tabButton.checked
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.leftMargin: 1
-                                    anchors.rightMargin: 1
-                                    anchors.top: parent.top
-                                    height: 2
-                                    color: Kirigami.Theme.highlightColor
-                                }
-                            }
 
                             // Every tab is always on screen: the strip never
                             // scrolls, it divides itself up. Tabs take an even
@@ -1657,10 +1646,10 @@ Kirigami.ApplicationWindow {
                             // has scrolled off. Floored to whole pixels: a
                             // fraction over, repeated per tab, is enough to push
                             // the last one out and start the strip scrolling.
-                            implicitWidth: Math.floor(
+                            implicitWidth: Math.max(1, Math.floor(
                                 Math.min(Kirigami.Units.gridUnit * 14,
-                                         tabBar.availableWidth
-                                             / Math.max(1, root.tabPages.length)))
+                                         (tabBar.availableWidth + tabBar.overlap * Math.max(0, tabBar.count - 1))
+                                             / Math.max(1, root.tabPages.length))))
 
                             onClicked: tabStack.currentIndex = tabButton.index
                             // Middle-click closes, as everywhere else with tabs.
@@ -1679,10 +1668,11 @@ Kirigami.ApplicationWindow {
                                     // Live: a compose tab retitles itself Reply or
                                     // Draft, a message tab carries its subject.
                                     text: tabButton.modelData.title
-                                    font.bold: tabButton.checked
+                                    font: tabButton.font
                                     elide: Text.ElideRight
                                     horizontalAlignment: Text.AlignHCenter
-                                    color: Kirigami.Theme.textColor
+                                    color: tabFrame.widgetStyle ? tabButton.palette.windowText
+                                                                : Kirigami.Theme.textColor
                                 }
                                 QQC2.ToolButton {
                                     visible: tabButton.closable
@@ -1708,6 +1698,15 @@ Kirigami.ApplicationWindow {
                 id: tabStack
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                // The QStyle owns the pane geometry, including the tab/base
+                // overlap. Keep the actual pages inside its content rectangle.
+                Layout.leftMargin: tabFrame.hasPane ? tabFrame.contentsRect.x : 0
+                Layout.rightMargin: tabFrame.hasPane
+                    ? Math.max(0, tabFrame.width - tabFrame.contentsRect.x - tabFrame.contentsRect.width) : 0
+                Layout.topMargin: tabFrame.hasPane
+                    ? tabFrame.contentsRect.y - tabBarLoader.y - tabBarLoader.height : 0
+                Layout.bottomMargin: tabFrame.hasPane
+                    ? Math.max(0, tabFrame.height - tabFrame.contentsRect.y - tabFrame.contentsRect.height) : 0
                 currentIndex: 0
 
                 onWidthChanged: root.sizeTabs()
@@ -1829,8 +1828,8 @@ Kirigami.ApplicationWindow {
                                             spacing: 0
 
                                             // A full-width section header, not another
-                                            // folder row. Use a distinct theme-derived
-                                            // surface and a fixed-position active marker.
+                                            // folder row. Use the actual QStyle header
+                                            // surface with a fixed-position active marker.
                                             QQC2.ItemDelegate {
                                                 Layout.fillWidth: true
                                                 implicitHeight: root.listRowHeight + 2 * Kirigami.Units.smallSpacing
@@ -1838,17 +1837,23 @@ Kirigami.ApplicationWindow {
                                                 bottomPadding: Kirigami.Units.smallSpacing
                                                 leftPadding: Kirigami.Units.largeSpacing
                                                 rightPadding: Kirigami.Units.smallSpacing
-                                                background: Rectangle {
-                                                    color: Qt.tint(root.panelColor,
-                                                        Qt.alpha(Kirigami.Theme.textColor,
-                                                            accountMouse.containsMouse ? 0.16 : 0.10))
+                                                background: Item {
+                                                    NativeChrome {
+                                                        id: accountHeaderChrome
+                                                        anchors.fill: parent
+                                                        part: NativeChrome.HeaderSection
+                                                        visible: widgetStyle
+                                                        hovered: accountMouse.containsMouse
+                                                        pressed: accountMouse.pressed
+                                                    }
+                                                    // Explicitly selected non-widget Quick
+                                                    // styles keep a palette-based section.
                                                     Rectangle {
-                                                        anchors.left: parent.left
-                                                        anchors.right: parent.right
-                                                        anchors.bottom: parent.bottom
-                                                        height: 1
+                                                        anchors.fill: parent
+                                                        visible: !accountHeaderChrome.widgetStyle
                                                         color: Qt.tint(root.panelColor,
-                                                            Qt.alpha(Kirigami.Theme.textColor, 0.28))
+                                                            Qt.alpha(Kirigami.Theme.textColor,
+                                                                accountMouse.containsMouse ? 0.16 : 0.10))
                                                     }
                                                     Rectangle {
                                                         visible: accountSection.isCurrent
@@ -1866,13 +1871,15 @@ Kirigami.ApplicationWindow {
                                                         Layout.preferredWidth: Kirigami.Units.iconSizes.small
                                                         Layout.preferredHeight: Kirigami.Units.iconSizes.small
                                                         isMask: true
-                                                        color: Kirigami.Theme.textColor
+                                                        color: accountHeaderChrome.widgetStyle ? accountHeaderChrome.headerTextColor
+                                                               : Kirigami.Theme.textColor
                                                     }
                                                     QQC2.Label {
                                                         Layout.fillWidth: true
                                                         text: Demo.on ? Demo.text(accountSection.modelData) : accountSection.modelData
                                                         font.bold: true
-                                                        color: Kirigami.Theme.textColor
+                                                        color: accountHeaderChrome.widgetStyle ? accountHeaderChrome.headerTextColor
+                                                               : Kirigami.Theme.textColor
                                                         elide: Text.ElideRight
                                                     }
                                                 }
@@ -3024,6 +3031,17 @@ Kirigami.ApplicationWindow {
                                                 Drag.source: headerContent
                                                 Drag.hotSpot: Qt.point(width / 2, height / 2)
 
+                                                NativeChrome {
+                                                    id: messageHeaderChrome
+                                                    anchors.fill: parent
+                                                    part: NativeChrome.HeaderSection
+                                                    visible: widgetStyle
+                                                    sectionIndex: headerCell.index
+                                                    sectionCount: messagePane.columns.count
+                                                    hovered: headerMouse.containsMouse
+                                                    pressed: headerMouse.pressed
+                                                }
+
                                                 // The marker column heads with an (i). It
                                                 // used to wear a paperclip, from when a
                                                 // paperclip was the only thing under it; it
@@ -3044,7 +3062,8 @@ Kirigami.ApplicationWindow {
                                                     // and disappears on a dark header.
                                                     source: "documentinfo-symbolic"
                                                     isMask: true
-                                                    color: Kirigami.Theme.textColor
+                                                    color: messageHeaderChrome.widgetStyle
+                                                           ? messageHeaderChrome.headerTextColor : Kirigami.Theme.textColor
                                                     width: Kirigami.Units.iconSizes.small
                                                     height: width
                                                     opacity: 0.7
@@ -3081,6 +3100,8 @@ Kirigami.ApplicationWindow {
                                                               ? qsTr("To") : headerCell.title
                                                         elide: Text.ElideRight
                                                         font.bold: columnHeader.sortColumn === headerCell.sortCol
+                                                        color: messageHeaderChrome.widgetStyle
+                                                               ? messageHeaderChrome.headerTextColor : Kirigami.Theme.textColor
                                                     }
                                                     Kirigami.Icon {
                                                         id: sortArrow
@@ -3093,7 +3114,8 @@ Kirigami.ApplicationWindow {
                                                         source: columnHeader.sortDescending ? "arrow-down-symbolic"
                                                                                             : "arrow-up-symbolic"
                                                         isMask: true
-                                                        color: Kirigami.Theme.textColor
+                                                        color: messageHeaderChrome.widgetStyle
+                                                               ? messageHeaderChrome.headerTextColor : Kirigami.Theme.textColor
                                                         visible: headerCell.sortCol >= 0
                                                                  && columnHeader.sortColumn === headerCell.sortCol
                                                         width: Kirigami.Units.iconSizes.small
@@ -3105,6 +3127,7 @@ Kirigami.ApplicationWindow {
                                                 MouseArea {
                                                     id: headerMouse
                                                     anchors.fill: parent
+                                                    hoverEnabled: true
                                                     drag.target: headerContent
                                                     drag.axis: Drag.XAxis
                                                     onClicked: {

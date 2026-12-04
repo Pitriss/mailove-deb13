@@ -36,6 +36,63 @@ No changes recorded.
 
 ## Released changes
 
+### v3.9.2 - Desktop notifications and native theme rendering
+
+Release: [v3.9.2](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.2).
+
+- **Native theme chrome:** remove the hand-painted flat tab backgrounds and
+  restore the selected Qt Quick style's actual TabButton painting. In the
+  desktop style, use public QStyle tab spacing, padding and tab-widget pane
+  geometry, including the selected tab rectangle, rather than approximating
+  gradients, corners and frame joins with palette-colored rectangles.
+  Account and message-column headers use native header section painting.
+  Preserve existing tab navigation, close controls, drag/reorder behavior,
+  active-account marker, folder icons, color labels and custom panel color.
+  Explicit non-widget Qt Quick styles keep their own tab painting. Native
+  painting runs on the GUI thread; palette/style events refresh the result.
+  Changing a platform style that is only applied at startup may still need
+  a restart. Exact rendering varies by QStyle plugin; interactive testing
+  with the target themes is still required. A regression test checks style
+  metrics, frame geometry, header state, palette changes and rendered pixels.
+- **Tray unread badge:** make the badge background color configurable in
+  Settings > Tray & notifications. Changes apply immediately and are saved;
+  Reset restores the original red (`#b91c1c`). The badge uses an opaque fill
+  and automatically selects black or white text and outline for contrast.
+  The existing icon, unread count semantics and layout are unchanged.
+- **Desktop notifications:** send standard asynchronous freedesktop
+  `org.freedesktop.Notifications.Notify` calls with the `email.arrived`
+  category, independent of the system tray and desktop environment. Settings
+  > Tray & notifications offers opt-in new Inbox mail alerts, optional account,
+  sender and subject details, per-account muting by stable account identity,
+  grouping within a 1.5-second window, and a test notification. Details are
+  hidden by default and always redacted in demo mode. No mail body is sent.
+- **Arrival detection:** track IMAP's server-provided UIDNEXT and UIDVALIDITY
+  at successful SELECT/EXAMINE and use the generation of the actual FETCH
+  connection. The first successful Inbox check is a silent baseline, including
+  an empty Inbox; repeated FETCHes and changes to existing read flags are not
+  new arrivals. JMAP uses the Inbox role, the opaque Email ID and server
+  `receivedAt` after the initial observed Inbox position, never a hash-derived
+  UID or sender-supplied Date header. JMAP detection is best effort and assumes
+  reasonably synchronized server/client clocks; timestamps before the baseline
+  or missing timestamps are intentionally silent. UIDVALIDITY changes and
+  JMAP invalidation rebase the observation silently. This is session-local,
+  not an offline delivery log; messages already present at the first check
+  are not replayed. Notifications follow existing header fetch timing and
+  coverage. Confident header-stage spam, read, deleted and draft messages,
+  and local archives are excluded; a later body-stage spam verdict cannot
+  retract an already delivered desktop notification.
+- **Tests:** `newmailnotificationtest` covers observation, bounded duplicate
+  tracking, message formatting and privacy, grouping, muting, and the real
+  Notify method against a mock daemon on an isolated D-Bus session in CI.
+  The existing Qt base development packages supply Qt D-Bus; no desktop
+  notification daemon dependency or system configuration change is required.
+  Actual desktop display and delivery on live IMAP/JMAP accounts still need
+  runtime verification.
+
+Verification at release preparation: local compilation and regression checks
+are required before tagging; release CI and interactive testing on real mail
+accounts and desktop styles remain to be confirmed.
+
 ### v3.9.1 - Independent package identity and desktop UI
 
 Release: [v3.9.1](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.1).

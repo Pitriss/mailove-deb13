@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma once
 
+#include <QColor>
 #include <QFileDialog>
 #include <QFileSystemWatcher>
 #include <QMenu>
@@ -94,6 +95,7 @@ class TrayController : public QObject
     Q_PROPERTY(bool active READ active NOTIFY activeChanged)
     Q_PROPERTY(bool showUnreadCount READ showUnreadCount WRITE setShowUnreadCount NOTIFY showUnreadCountChanged)
     Q_PROPERTY(int unreadCount READ unreadCount WRITE setUnreadCount NOTIFY unreadCountChanged)
+    Q_PROPERTY(QString unreadBadgeColor READ unreadBadgeColor WRITE setUnreadBadgeColor NOTIFY unreadBadgeColorChanged)
 
 public:
     explicit TrayController(const QIcon &icon, QObject *parent = nullptr);
@@ -106,7 +108,13 @@ public:
     int unreadCount() const { return m_unreadCount; }
     void setShowUnreadCount(bool enabled);
     void setUnreadCount(int count);
-    static QIcon iconWithUnreadCount(const QIcon &base, int count);
+    QString unreadBadgeColor() const { return m_unreadBadgeColor.name(); }
+    void setUnreadBadgeColor(const QString &color);
+    // An empty or invalid setting restores the original red; badges are opaque.
+    static QColor defaultUnreadBadgeColor() { return QColor(0xb9, 0x1c, 0x1c); }
+    static QColor badgeTextColor(const QColor &background);
+    static QIcon iconWithUnreadCount(const QIcon &base, int count,
+                                     const QColor &background = defaultUnreadBadgeColor());
     Q_INVOKABLE bool quitting() const { return m_quitting; }
     Q_INVOKABLE void quitApplication();
 
@@ -116,6 +124,7 @@ Q_SIGNALS:
     void activeChanged();
     void showUnreadCountChanged();
     void unreadCountChanged();
+    void unreadBadgeColorChanged();
     void toggleRequested();
     void quitRequested();
 
@@ -132,4 +141,5 @@ private:
     bool m_quitting = false;
     bool m_showUnreadCount = false;
     int m_unreadCount = 0;
+    QColor m_unreadBadgeColor = defaultUnreadBadgeColor();
 };

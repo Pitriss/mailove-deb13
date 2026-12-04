@@ -33,6 +33,15 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="3.9.2" date="2026-12-04" type="stable">
+      <description>
+        <ul>
+          <li>Optional freedesktop notifications for newly observed unread Inbox mail.</li>
+          <li>Configurable unread-count badge background and automatic text contrast.</li>
+          <li>Native Qt style rendering for tabs, their frame and section headers.</li>
+        </ul>
+      </description>
+    </release>
     <release version="3.9.0" date="2026-11-15" type="stable">
       <description>
         <ul>
