@@ -9,10 +9,12 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFontMetrics>
+#include <QHeaderView>
 #include <QPainter>
 #include <QPixmap>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QShortcut>
 #include <QStandardPaths>
 #include <QQuickStyle>
 #include <QDebug>
@@ -334,6 +336,77 @@ void QtPaletteBridge::synchronize()
           qPrintable(QApplication::style()->objectName()),
           qPrintable(palette.color(QPalette::Window).name()),
           qPrintable(palette.color(QPalette::WindowText).name()));
+}
+
+namespace
+{
+void applyImportDialogPalette(QFileDialog &dialog)
+{
+    // Use the effective Qt palette after the qt6ct bridge has synchronized.
+    // Explicit roles prevent a class-specific palette from leaving the
+    // directory-list header with a light background and dark-theme text.
+    QPalette palette = QApplication::palette();
+    for (const auto group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
+        for (int i = 0; i < int(QPalette::NColorRoles); ++i) {
+            const auto role = static_cast<QPalette::ColorRole>(i);
+            if (role != QPalette::NoRole) {
+                const QBrush brush = palette.brush(group, role);
+                palette.setBrush(group, role, brush);
+            }
+        }
+    }
+    dialog.setPalette(palette);
+    for (auto *header : dialog.findChildren<QHeaderView *>())
+        header->setPalette(palette);
+}
+} // namespace
+
+std::unique_ptr<QFileDialog> ImportFolderPicker::createDialog()
+{
+    auto dialog = std::make_unique<QFileDialog>();
+    // Only the mbox picker uses the widget implementation. A platform or
+    // Qt Quick folder dialog may offer no hidden-directory control at all.
+    dialog->setOption(QFileDialog::DontUseNativeDialog, true);
+    dialog->setWindowTitle(tr("Choose a folder of mbox files"));
+    dialog->setFileMode(QFileDialog::Directory);
+    dialog->setOption(QFileDialog::ShowDirsOnly, true);
+    dialog->setFilter(dialog->filter() | QDir::Hidden);
+    dialog->setWindowModality(Qt::ApplicationModal);
+    applyImportDialogPalette(*dialog);
+
+    // QFileDialog also exposes Show hidden files in the file-view context
+    // menu; setFilter keeps that action in sync with this keyboard shortcut.
+    auto *toggleHidden = new QShortcut(QKeySequence(QStringLiteral("Ctrl+H")), dialog.get());
+    QObject::connect(toggleHidden, &QShortcut::activated, dialog.get(), [picker = dialog.get()] {
+        auto filters = picker->filter();
+        filters.setFlag(QDir::Hidden, !filters.testFlag(QDir::Hidden));
+        picker->setFilter(filters);
+    });
+    return dialog;
+}
+
+void ImportFolderPicker::open(QWindow *parent)
+{
+    if (!m_dialog) {
+        m_dialog = createDialog();
+        connect(m_dialog.get(), &QDialog::accepted, this, [this] {
+            const auto urls = m_dialog->selectedUrls();
+            if (!urls.isEmpty() && urls.constFirst().isLocalFile()
+                && QFileInfo(urls.constFirst().toLocalFile()).isDir())
+                Q_EMIT folderSelected(urls.constFirst());
+        });
+    }
+    applyImportDialogPalette(*m_dialog);
+    // The parent is a Qt Quick window, not a QWidget. Use the corresponding
+    // native transient relationship so the window manager keeps them together.
+    if (parent) {
+        m_dialog->winId();
+        if (auto *window = m_dialog->windowHandle())
+            window->setTransientParent(parent);
+    }
+    m_dialog->show();
+    m_dialog->raise();
+    m_dialog->activateWindow();
 }
 
 TrayController::TrayController(const QIcon &icon, QObject *parent)

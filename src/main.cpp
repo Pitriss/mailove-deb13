@@ -531,8 +531,10 @@ int main(int argc, char *argv[])
     int rc = 0;
     {
     TrayController tray(appIcon);
+    ImportFolderPicker importFolderPicker;
     QQmlApplicationEngine engine;
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "SystemTray", &tray);
+    qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "ImportFolderPicker", &importFolderPicker);
     engine.rootContext()->setContextProperty(QStringLiteral("mailoveQtRuntimeVersion"),
                                              QString::fromLatin1(qVersion()));
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "Mail", &client);

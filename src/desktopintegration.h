@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma once
 
+#include <QFileDialog>
 #include <QFileSystemWatcher>
 #include <QMenu>
 #include <QObject>
@@ -8,6 +9,8 @@
 #include <QSystemTrayIcon>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QUrl>
+#include <QWindow>
 #include <memory>
 
 // The desktop QQC2 style draws using QStyle, but its Kirigami plugin gets
@@ -44,6 +47,24 @@ private:
     QString m_schemePath;
     QPalette m_lastPalette;
     unsigned int m_generation = 0;
+};
+
+// The import picker must expose dot-directories (Thunderbird profiles, etc.)
+// and use the same palette as the rest of Mailove, even under qt6ct.
+class ImportFolderPicker : public QObject
+{
+    Q_OBJECT
+
+public:
+    explicit ImportFolderPicker(QObject *parent = nullptr) : QObject(parent) {}
+    Q_INVOKABLE void open(QWindow *parent);
+    static std::unique_ptr<QFileDialog> createDialog();
+
+Q_SIGNALS:
+    void folderSelected(const QUrl &folder);
+
+private:
+    std::unique_ptr<QFileDialog> m_dialog;
 };
 
 // Native QtWidgets tray icon. The QML main window owns visibility/geometry

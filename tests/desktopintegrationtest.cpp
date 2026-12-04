@@ -3,8 +3,13 @@
 
 #include <QApplication>
 #include <QColor>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QFileSystemModel>
+#include <QHeaderView>
 #include <QPixmap>
 #include <QProxyStyle>
 #include <QQmlComponent>
@@ -12,7 +17,9 @@
 #include <QQmlEngine>
 #include <QQuickStyle>
 #include <QSettings>
+#include <QShortcut>
 #include <QTemporaryDir>
+#include <QThread>
 #include <cstdio>
 #include <memory>
 
@@ -78,6 +85,29 @@ void writeQt6ctConfig(const QString &configPath, const QString &schemePath,
     writeGroup(QPalette::Inactive, QStringLiteral("inactive_colors"));
     writeGroup(QPalette::Disabled, QStringLiteral("disabled_colors"));
     scheme.sync();
+}
+bool waitForDirectoryEntry(QFileSystemModel *model, const QString &path,
+                           const QString &name, bool expected)
+{
+    QElapsedTimer timer;
+    timer.start();
+    do {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
+        const auto root = model->index(path);
+        if (root.isValid()) {
+            bool found = false;
+            for (int i = 0; i < model->rowCount(root); ++i) {
+                if (model->fileName(model->index(i, 0, root)) == name) {
+                    found = true;
+                    break;
+                }
+            }
+            if (found == expected)
+                return true;
+        }
+        QThread::msleep(10);
+    } while (timer.elapsed() < 3000);
+    return false;
 }
 } // namespace
 
@@ -207,6 +237,57 @@ Item {
     app.setProperty("KDE_COLOR_SCHEME_PATH", originalScheme);
     app.setStyle(QStringLiteral("Fusion"));
     app.setPalette(originalPalette);
+
+    // Check the actual widget picker, not just the Qt Quick theme bridge.
+    {
+        QTemporaryDir directory;
+        QDir root(directory.path());
+        check(directory.isValid() && root.mkdir(QStringLiteral("visible"))
+              && root.mkdir(QStringLiteral(".thunderbird")), "isolated import directories");
+        auto dark = testPalette(originalPalette, QColor(35, 36, 37));
+        dark.setColor(QPalette::Button, QColor(42, 43, 44));
+        dark.setColor(QPalette::ButtonText, QColor(230, 231, 232));
+        app.setPalette(dark);
+        auto picker = ImportFolderPicker::createDialog();
+        check(picker->testOption(QFileDialog::DontUseNativeDialog)
+              && picker->fileMode() == QFileDialog::Directory
+              && picker->testOption(QFileDialog::ShowDirsOnly),
+              "mbox picker is a widget directory dialog");
+        const auto headers = picker->findChildren<QHeaderView *>();
+        bool correctColors = !headers.isEmpty();
+        for (auto *header : headers) {
+            correctColors = correctColors
+                && header->palette().color(QPalette::Active, QPalette::Button) == QColor(42, 43, 44)
+                && header->palette().color(QPalette::Active, QPalette::ButtonText) == QColor(230, 231, 232);
+        }
+        check(picker->palette().color(QPalette::Active, QPalette::Window) == QColor(35, 36, 37)
+              && correctColors, "import dialog and headers inherit matching dark palette roles");
+        picker->setDirectory(directory.path());
+        auto *model = picker->findChild<QFileSystemModel *>();
+        check(model && waitForDirectoryEntry(model, directory.path(), QStringLiteral("visible"), true)
+              && waitForDirectoryEntry(model, directory.path(), QStringLiteral(".thunderbird"), true),
+              "hidden import directories are listed by default");
+        QShortcut *toggle = nullptr;
+        for (auto *shortcut : picker->findChildren<QShortcut *>()) {
+            if (shortcut->key() == QKeySequence(QStringLiteral("Ctrl+H"))) {
+                toggle = shortcut;
+                break;
+            }
+        }
+        check(toggle != nullptr, "import picker provides Ctrl+H");
+        if (toggle && model) {
+            QMetaObject::invokeMethod(toggle, "activated", Qt::DirectConnection);
+            check(!picker->filter().testFlag(QDir::Hidden)
+                  && waitForDirectoryEntry(model, directory.path(), QStringLiteral(".thunderbird"), false),
+                  "Ctrl+H hides dot-directories");
+            QMetaObject::invokeMethod(toggle, "activated", Qt::DirectConnection);
+            check(picker->filter().testFlag(QDir::Hidden)
+                  && waitForDirectoryEntry(model, directory.path(), QStringLiteral(".thunderbird"), true),
+                  "Ctrl+H shows dot-directories again");
+        }
+        picker.reset();
+        app.setPalette(originalPalette);
+    }
 
     QPixmap pixmap(32, 32);
     pixmap.fill(Qt::blue);

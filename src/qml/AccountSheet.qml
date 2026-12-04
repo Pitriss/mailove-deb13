@@ -753,11 +753,10 @@ Item {
         selectionEnd: signatureEdit.selectionEnd
     }
 
-    FolderDialog {
-        id: thunderbirdImportDialog
-        title: "Choose a folder of mbox files"
-        onAccepted: {
-            Mail.importThunderbird(selectedFolder)
+    Connections {
+        target: ImportFolderPicker
+        function onFolderSelected(folder) {
+            Mail.importThunderbird(folder)
             sheet.close()
         }
     }
@@ -940,7 +939,7 @@ Item {
                 Layout.fillWidth: true
                 icon.name: "document-import"
                 text: "Import mail…"
-                onClicked: thunderbirdImportDialog.open()
+                onClicked: ImportFolderPicker.open(sheet.Window.window)
                 // Any mbox tree, not just Thunderbird's: a file counts as mail
                 // when it opens with an mbox From_ line, and the ".sbd" suffix
                 // Thunderbird gives its subfolder directories is understood
