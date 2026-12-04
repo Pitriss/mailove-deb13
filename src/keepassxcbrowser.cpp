@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "keepassxcbrowser.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLibrary>
@@ -8,9 +11,14 @@
 #include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
-#include <qt6keychain/keychain.h>
+#include <QTemporaryFile>
+#include <QDebug>
+#include <cerrno>
 #include <cstddef>
 #include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace {
 constexpr qsizetype KeyBytes = 32;
@@ -19,10 +27,86 @@ constexpr qsizetype MacBytes = 16;
 constexpr quint32 MaxFrame = 1024 * 1024;
 constexpr int RequestTimeout = 15000;
 constexpr int ApprovalTimeout = 120000;
-const QString WalletService = QStringLiteral("mailove");
-const QString WalletKey = QStringLiteral("keepassxc-browser-association-v1");
+constexpr qint64 MaxAssociationBytes = 16384;
 const QString GroupSetting = QStringLiteral("keepassxc/groupName");
 const QString AssociationSetting = QStringLiteral("keepassxc/associationName");
+
+// Browser association is independent of every mail credential backend. The
+// identifier key is an access credential even though the Browser API calls
+// it a public key. Keep it separate from QSettings and its ordinary backup.
+QString associationPath()
+{
+    const QSettings settings(QStringLiteral("mailove"), QStringLiteral("mailove"));
+    return QFileInfo(settings.fileName()).dir().filePath(
+        QStringLiteral("keepassxc-association.json"));
+}
+
+enum class AssociationRead { Missing, Valid, Invalid };
+
+AssociationRead readAssociation(QJsonObject &record)
+{
+    record = {};
+    const QByteArray path = QFile::encodeName(associationPath());
+    // Check the opened file, not just its pathname. O_NONBLOCK also prevents
+    // a replaced FIFO from stalling the UI before the regular-file check.
+    const int fd = ::open(path.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
+        return errno == ENOENT ? AssociationRead::Missing : AssociationRead::Invalid;
+    struct stat info {};
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)
+            || info.st_uid != ::geteuid() || (info.st_mode & 0777) != 0600
+            || info.st_size <= 0 || info.st_size > MaxAssociationBytes) {
+        ::close(fd);
+        return AssociationRead::Invalid;
+    }
+    QFile file;
+    if (!file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        ::close(fd);
+        return AssociationRead::Invalid;
+    }
+    const QByteArray bytes = file.read(MaxAssociationBytes + 1);
+    if (bytes.isEmpty() || bytes.size() > MaxAssociationBytes || !file.atEnd())
+        return AssociationRead::Invalid;
+    const QJsonDocument document = QJsonDocument::fromJson(bytes);
+    if (!document.isObject())
+        return AssociationRead::Invalid;
+    record = document.object();
+    return AssociationRead::Valid;
+}
+
+bool writeNewAssociation(const QJsonObject &record)
+{
+    const QString path = associationPath();
+    const QDir dir = QFileInfo(path).dir();
+    if (!dir.exists() && !QDir().mkpath(dir.absolutePath()))
+        return false;
+    // A private temporary file in the same directory is published atomically
+    // without replacing a previously saved association (including symlinks).
+    QTemporaryFile temp(dir.filePath(QStringLiteral(".keepassxc-association.XXXXXX")));
+    if (!temp.open() || !temp.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+        return false;
+    struct stat info {};
+    if (::fstat(temp.handle(), &info) != 0 || !S_ISREG(info.st_mode)
+            || info.st_uid != ::geteuid() || (info.st_mode & 0777) != 0600)
+        return false;
+    const QByteArray bytes = QJsonDocument(record).toJson(QJsonDocument::Compact);
+    if (bytes.size() > MaxAssociationBytes || temp.write(bytes) != bytes.size()
+            || !temp.flush() || ::fsync(temp.handle()) != 0)
+        return false;
+    const QByteArray source = QFile::encodeName(temp.fileName());
+    const QByteArray destination = QFile::encodeName(path);
+    // link() fails if the destination already exists. The temporary name is
+    // automatically removed by QTemporaryFile, including on failure.
+    return ::link(source.constData(), destination.constData()) == 0;
+}
+
+bool removeAssociation()
+{
+    const QByteArray path = QFile::encodeName(associationPath());
+    // Do not follow a symlink or remove directories. Explicit Forget may
+    // remove a corrupt local association, but never touches a wallet entry.
+    return ::unlink(path.constData()) == 0 || errno == ENOENT;
+}
 
 QString b64(const QByteArray &v) { return QString::fromLatin1(v.toBase64()); }
 QByteArray unb64(const QJsonValue &v)
@@ -151,11 +235,23 @@ KeepassxcBrowser::KeepassxcBrowser(QObject *parent)
     const QSettings settings(QStringLiteral("mailove"), QStringLiteral("mailove"));
     m_associationName = settings.value(AssociationSetting).toString();
     m_groupName = settings.value(GroupSetting).toString();
-    m_status = paired() ? tr("Saved association. Test the connection to verify it.")
-                        : tr("Not connected. Enable Browser Integration in KeePassXC and unlock a database.");
+    const AssociationRead result = readAssociation(m_record);
+    if (result == AssociationRead::Valid && validRecord()) {
+        m_associationName = m_record.value("id").toString();
+        m_groupName = m_record.value("group").toString();
+        m_status = tr("Saved association. Test the connection to verify it.");
+    } else if (result != AssociationRead::Missing) {
+        m_status = tr("Local association file is invalid or unreadable. Forget it explicitly before pairing again.");
+    } else if (!m_associationName.isEmpty() || !m_groupName.isEmpty()) {
+        m_status = tr("No independent association file found. Forget the old connection and authorize Mailove again.");
+    } else {
+        m_status = tr("Not connected. Enable Browser Integration in KeePassXC and unlock a database.");
+    }
+    m_record = {};
     m_timeout.setSingleShot(true);
     connect(&m_timeout, &QTimer::timeout, this, [this] {
-        fail(tr("KeePassXC did not answer. Check the unlocked database and any approval dialog."));
+        const QString phase = m_pendingAction.isEmpty() ? QStringLiteral("proxy startup") : m_pendingAction;
+        fail(tr("KeePassXC timed out during %1. Check the unlocked database and any approval dialog.").arg(phase));
     });
 }
 
@@ -200,31 +296,18 @@ void KeepassxcBrowser::connectOrTest()
         return;
     }
     setStatus(tr("Reading the local browser association..."));
-    // The association key grants access even though the protocol calls it a
-    // public key. Never put it in QSettings or the normal configuration backup.
-    auto *read = new QKeychain::ReadPasswordJob(WalletService, this);
-    read->setKey(WalletKey);
-    read->setInsecureFallback(false);
-    connect(read, &QKeychain::Job::finished, this, [this, read] {
-        if (read->error() == QKeychain::EntryNotFound) {
-            if (paired()) {
-                fail(tr("The saved association key is missing. Forget the old connection explicitly before pairing again."));
-                return;
-            }
-            m_newPair = true;
-        } else if (read->error() == QKeychain::NoError) {
-            m_record = QJsonDocument::fromJson(read->textData().toUtf8()).object();
-            if (!validRecord()) {
-                fail(tr("The local association record is invalid. No new connection was created."));
-                return;
-            }
-        } else {
-            fail(tr("The system wallet could not read the browser association."));
+    const AssociationRead result = readAssociation(m_record);
+    if (result == AssociationRead::Missing) {
+        if (!m_associationName.isEmpty() || !m_groupName.isEmpty()) {
+            fail(tr("No independent association file found. Forget the old connection and authorize Mailove again."));
             return;
         }
-        startProxy();
-    });
-    read->start();
+        m_newPair = true;
+    } else if (result != AssociationRead::Valid || !validRecord()) {
+        fail(tr("The local association file is invalid or unreadable (expected an owned regular file with mode 0600). No new connection was created."));
+        return;
+    }
+    startProxy();
 }
 
 void KeepassxcBrowser::startProxy()
@@ -406,6 +489,7 @@ void KeepassxcBrowser::receive(const QJsonObject &response)
             setStatus(tr("Confirm creation of the group %1 in KeePassXC.").arg(group));
             send(QStringLiteral("create-new-group"), {{"groupName", group}});
         } else {
+            setStatus(tr("Checking the dedicated KeePassXC group..."));
             send(QStringLiteral("get-database-groups"), {});
         }
     } else if (action == QStringLiteral("create-new-group")) {
@@ -432,6 +516,7 @@ void KeepassxcBrowser::receive(const QJsonObject &response)
 
 void KeepassxcBrowser::testAssociation()
 {
+    setStatus(tr("Verifying the KeePassXC database association..."));
     send(QStringLiteral("test-associate"), {{"id", m_record.value("id")}, {"key", m_record.value("key")}});
 }
 
@@ -446,19 +531,12 @@ void KeepassxcBrowser::saveVerified()
         success();
         return;
     }
-    setStatus(tr("Saving the local browser association in the system wallet..."));
-    auto *write = new QKeychain::WritePasswordJob(WalletService, this);
-    write->setKey(WalletKey);
-    write->setInsecureFallback(false);
-    write->setTextData(QString::fromUtf8(QJsonDocument(m_record).toJson(QJsonDocument::Compact)));
-    connect(write, &QKeychain::Job::finished, this, [this, write] {
-        if (write->error() != QKeychain::NoError) {
-            fail(tr("The association could not be saved in the system wallet."));
-            return;
-        }
-        success();
-    });
-    write->start();
+    setStatus(tr("Saving the independent local browser association..."));
+    if (!writeNewAssociation(m_record)) {
+        fail(tr("The local association file could not be created securely. No existing file was overwritten."));
+        return;
+    }
+    success();
 }
 
 void KeepassxcBrowser::success()
@@ -475,7 +553,7 @@ void KeepassxcBrowser::success()
     m_newPair = false;
     setStatus(settings.status() == QSettings::NoError
         ? tr("Association and group verified. No mail credentials have been changed.")
-        : tr("Association verified and saved in the wallet, but the settings marker could not be written."));
+        : tr("Association verified and saved in its local file, but the settings marker could not be written."));
 }
 
 void KeepassxcBrowser::forgetLocal()
@@ -485,24 +563,22 @@ void KeepassxcBrowser::forgetLocal()
     m_busy = true;
     m_verified = false;
     setStatus(tr("Forgetting the local association..."));
-    auto *del = new QKeychain::DeletePasswordJob(WalletService, this);
-    del->setKey(WalletKey);
-    del->setInsecureFallback(false);
-    connect(del, &QKeychain::Job::finished, this, [this, del] {
-        if (del->error() != QKeychain::NoError && del->error() != QKeychain::EntryNotFound) {
-            fail(tr("The local association could not be removed from the wallet."));
-            return;
-        }
-        QSettings settings(QStringLiteral("mailove"), QStringLiteral("mailove"));
-        settings.remove(AssociationSetting);
-        settings.remove(GroupSetting);
-        settings.sync();
-        m_associationName.clear();
-        m_groupName.clear();
-        m_busy = false;
-        setStatus(tr("Local association forgotten. Revoke the old connection in KeePassXC's database settings. Its entries and group have not been deleted."));
-    });
-    del->start();
+    if (!removeAssociation()) {
+        fail(tr("The local association file could not be removed."));
+        return;
+    }
+    QSettings settings(QStringLiteral("mailove"), QStringLiteral("mailove"));
+    settings.remove(AssociationSetting);
+    settings.remove(GroupSetting);
+    settings.sync();
+    if (settings.status() != QSettings::NoError) {
+        fail(tr("Association file removed, but the settings markers could not be cleared."));
+        return;
+    }
+    m_associationName.clear();
+    m_groupName.clear();
+    m_busy = false;
+    setStatus(tr("Local association forgotten. Revoke the old connection in KeePassXC's database settings. Its entries and group have not been deleted."));
 }
 
 void KeepassxcBrowser::fail(const QString &reason)
@@ -514,6 +590,9 @@ void KeepassxcBrowser::fail(const QString &reason)
     m_groupsVerified = false;
     m_busy = false;
     m_verified = false;
+    // A concise failure diagnostic only: never log association records,
+    // protocol payloads or credentials.
+    qWarning().noquote() << "KeePassXC:" << reason;
     setStatus(newPair ? reason + tr(" If a new association was accepted, revoke that unused connection in KeePassXC before retrying.") : reason);
 }
 

@@ -36,6 +36,19 @@ No changes recorded.
 
 ## Released changes
 
+### v3.9.5 - Independent KeePassXC pairing
+
+Release: [v3.9.5](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.5).
+
+- Make KeePassXC browser pairing independent of QtKeychain and other mail
+  credential stores. Keep the association in a separate, owner-only (0600)
+  local file, created atomically without overwriting an existing record.
+  Reject invalid or unsafe association files; explicit re-pairing is required
+  for older wallet-backed associations. Leave all mail credential backends,
+  existing credentials and KeePassXC database entries unchanged. Improve
+  pairing failure diagnostics and report the timed-out protocol phase.
+  Live verification is pending.
+
 ### v3.9.4 - KeePassXC integration and persistent tab bar
 
 Release: [v3.9.4](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.4).

@@ -2554,7 +2554,7 @@ Item {
                 }
                 QQC2.Label {
                     Layout.maximumWidth: Kirigami.Units.gridUnit * 26
-                    text: "Pairing and group verification only. Mail passwords, API tokens and OAuth credentials still use their current storage. No credentials are migrated or removed by this test. The browser association itself is stored in the system wallet."
+                    text: "Pairing and group verification only. Mail passwords, API tokens and OAuth credentials still use their current storage. No credentials are migrated or removed by this test. The browser association itself is stored in a separate local file (mode 0600), independently of any mail credential storage method."
                     wrapMode: Text.Wrap
                 }
             }
