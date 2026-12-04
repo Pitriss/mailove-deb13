@@ -36,6 +36,22 @@ No changes recorded.
 
 ## Released changes
 
+### v3.9.3 - Compose and activity log tabs
+
+Release: [v3.9.3](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.3).
+
+- Open Activity log in the existing main-window TabBar, using the same
+  on-demand tab registration as Settings and Compose (Tab placement). Reuse
+  the open log tab from the toolbar, keyboard shortcut and Settings.
+  Keep the existing native tab controls, title/close buttons, mail view,
+  toolbar, status bar and separate-window compose option. Maintain the native
+  TabBar's existing buttons incrementally through the Qt Quick Controls
+  Container API instead of resetting a Repeater on page-array changes.
+  This prevents the observed loss of all tab buttons on opening another
+  tab. Ignore empty native tab-frame geometry and keep page contents clipped
+  to the existing tab area.
+  The corrected tab layout was confirmed by the user.
+
 ### v3.9.2 - Desktop notifications and native theme rendering
 
 Release: [v3.9.2](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.2).

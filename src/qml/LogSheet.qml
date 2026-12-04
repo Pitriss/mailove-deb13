@@ -5,38 +5,36 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import QtQuick.Layouts
-import QtQuick.Window
 import org.kde.kirigami as Kirigami
 import Mailove.Core
 
 /// What the client has been saying, for someone who never sees a terminal.
 ///
-/// A window rather than a page inside Settings, and for the same reason the
-/// key manager is one: a log is read *while* reproducing the problem it is
-/// about. Settings is modal to the thing you are trying to make go wrong.
+/// A page in Main.qml's existing tab strip, using the same contract as Settings.
 ///
 /// The model is the last 5000 lines the client logged, filtered by severity;
 /// the same lines are in the file named at the bottom, which is what outlives
 /// a crash. See diagnosticslog.h for why there is only ever one file and why
 /// it never needs clearing out.
-Window {
+Item {
     id: logSheet
 
-    title: "Activity log"
-    flags: Qt.Window
-    color: content.Kirigami.Theme.backgroundColor
+    property string title: "Activity log"
+    property var ui: null
+    signal presentRequested()
+    signal closeRequested()
+    function present() { presentRequested() }
+    function close() { closeRequested() }
 
-    width: Kirigami.Units.gridUnit * 54
-    height: Kirigami.Units.gridUnit * 32
-    minimumWidth: Kirigami.Units.gridUnit * 30
-    minimumHeight: Kirigami.Units.gridUnit * 16
+    Rectangle {
+        anchors.fill: parent
+        color: logSheet.ui && logSheet.ui.bgColor !== ""
+               ? logSheet.ui.bgColor : content.Kirigami.Theme.backgroundColor
+    }
 
-    /// Opens the log, or brings it forward when it is already up. Named
-    /// open() to read like the other sheets at their call sites.
+    /// Opens or selects the existing log tab.
     function open() {
-        logSheet.show()
-        logSheet.raise()
-        logSheet.requestActivate()
+        present()
         lines.positionViewAtEnd()
     }
 
@@ -48,9 +46,7 @@ Window {
     /// still nothing means the line has scrolled out of the 5000 kept, and
     /// the end of the log is the honest place to land.
     function openAt(text) {
-        logSheet.show()
-        logSheet.raise()
-        logSheet.requestActivate()
+        present()
         let row = Diagnostics.lastRowContaining(text)
         if (row < 0 && severityBox.currentIndex !== 1) {
             severityBox.currentIndex = 1
@@ -97,12 +93,14 @@ Window {
 
     Shortcut {
         sequences: [StandardKey.Copy]
+        enabled: logSheet.StackLayout.isCurrentItem
         onActivated: Diagnostics.copyRange(logSheet.selectionFirst,
                                            logSheet.selectionLast,
                                            Diagnostics.redact)
     }
     Shortcut {
         sequences: [StandardKey.SelectAll]
+        enabled: logSheet.StackLayout.isCurrentItem
         onActivated: {
             logSheet.selectionAnchor = 0
             logSheet.selectionHead = lines.count - 1
@@ -110,6 +108,7 @@ Window {
     }
     Shortcut {
         sequence: "Esc"
+        enabled: logSheet.StackLayout.isCurrentItem
         onActivated: logSheet.clearSelection()
     }
 

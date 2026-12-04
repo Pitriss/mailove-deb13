@@ -419,8 +419,8 @@ Kirigami.ApplicationWindow {
 
     // --- Tabs -------------------------------------------------------------
     //
-    // Compose, Settings and opened messages used to be top-level windows;
-    // they are tab pages now. A page is a plain Item with:
+    // Compose (in tab), Settings, the activity log and opened messages
+    // are tab pages. A page is a plain Item with:
     //
     //   property string title    the tab label, live (a compose page retitles
     //                            itself Reply/Forward/Draft)
@@ -436,16 +436,54 @@ Kirigami.ApplicationWindow {
     // destruction, so the two never drift. Index 0 is the mail view and is
     // never closed.
     property var tabPages: []
+    // Keep selection with the StackLayout while the TabBar's items change.
+    property bool tabPagesChanging: false
+
+    function syncTabBar() {
+        const bar = tabBarLoader.item
+        if (!tabPagesChanging && bar && bar.count === tabPages.length
+                && tabStack.currentIndex >= 0
+                && tabStack.currentIndex < bar.count
+                && bar.currentIndex !== tabStack.currentIndex)
+            bar.currentIndex = tabStack.currentIndex
+    }
+
+    function finishTabChange() {
+        // The Loader may have just created the native TabBar. Populate its
+        // actual Container model, not a Repeater that resets on array changes.
+        const bar = tabBarLoader.item
+        tabPagesChanging = true
+        try {
+            if (bar)
+                bar.syncPages()
+        } finally {
+            tabPagesChanging = false
+        }
+        syncTabBar()
+    }
+
+    /// Use the same host and registration for Settings, Compose and Log.
+    function createTab(component) {
+        const page = component.createObject(tabStack)
+        if (!page)
+            throw new Error("Cannot create tab page")
+        addTab(page)
+        return page
+    }
 
     /// Registers a freshly created page and switches to it.
     function addTab(page) {
+        if (!page || page.parent !== tabStack)
+            throw new Error("Tab page must be a child of tabStack")
         page.presentRequested.connect(function() { root.showTab(page) })
         page.closeRequested.connect(function() { root.closeTab(page) })
+        tabPagesChanging = true
         const list = tabPages.slice()
         list.push(page)
         tabPages = list
         sizeTabs()
         showTab(page)
+        finishTabChange()
     }
 
     /// Sizes every page to the host. StackLayout does this itself for the page
@@ -481,32 +519,29 @@ Kirigami.ApplicationWindow {
         const i = tabPages.indexOf(page)
         if (i <= 0) // the mail tab has no close
             return
-        const wasCurrent = tabStack.currentIndex === i
+        // Remember the selection before removing a child or rebuilding the
+        // TabBar model: either operation can transiently change the indices.
+        const current = tabStack.currentIndex
+        const next = current === i ? i - 1 : (current > i ? current - 1 : current)
+        tabPagesChanging = true
         const list = tabPages.slice()
         list.splice(i, 1)
-        tabPages = list
-        if (wasCurrent) {
-            // Fall back to the tab on the left. Landing on whatever slid into
-            // the freed index instead means closing a tab drops you onto a tab
-            // you were never looking at — and closing the last one would leave
-            // currentIndex past the end, showing nothing at all.
-            tabStack.currentIndex = i - 1
-        } else if (tabStack.currentIndex > i) {
-            // A tab closed to the left of the current one shifts it down;
-            // without this the view would jump to its neighbour.
-            tabStack.currentIndex = tabStack.currentIndex - 1
-        }
         // Drop the singleton handles before destroying, or the next open
         // would hand back a dead object.
         if (page === composeWindow)
             composeWindow = null
         if (page === accountDialog)
             accountDialog = null
+        if (page === activityLogPage)
+            activityLogPage = null
         if (page.releaseResources)
             page.releaseResources()
         // destroy() is deferred, so unparent first: a page still counted among
         // tabStack's children would put every later tab off by one.
         page.parent = null
+        tabPages = list
+        tabStack.currentIndex = Math.max(0, Math.min(next, list.length - 1))
+        finishTabChange()
         page.destroy()
     }
 
@@ -574,16 +609,18 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // Built on first use rather than at startup. Between them these were
-    // essentially the whole cost of the QML load: AccountSheet builds all five
-    // settings pages (a StackLayout instantiates every child regardless of
-    // currentIndex) and ComposeSheet a full editor — for UI that many sessions
-    // never open. Both are one-at-a-time, so a handle is kept: reopening while
-    // the tab is already up must reuse it, not stack a second one.
-    // One instance, here rather than inside Settings: the shortcut below has
-    // to reach it without Settings being open, and two windows showing the
-    // same log would be two windows to close.
-    LogSheet { id: logSheet }
+    // Like Settings, the log is created on demand inside tabStack, never
+    // as a free-standing Item over the main window. Reuse its tab until closed.
+    property var activityLogPage: null
+    Component {
+        id: logComponent
+        LogSheet { ui: uiSettings }
+    }
+    function logPage() {
+        if (!activityLogPage)
+            activityLogPage = createTab(logComponent)
+        return activityLogPage
+    }
 
     // Undoing the send just made. One function so the toolbar button and the
     // shortcut are the same gesture — they act on the same remembered message
@@ -637,19 +674,20 @@ Kirigami.ApplicationWindow {
         // message under the cursor, and the moment it is wanted is the moment
         // something else has the focus.
         enabled: sequence !== ""
-        onActivated: logSheet.open()
+        onActivated: root.logPage().open()
     }
 
     property var accountDialog: null
     Component {
         id: accountComponent
-        AccountSheet { ui: uiSettings; logWindow: logSheet }
+        AccountSheet {
+            ui: uiSettings
+            onLogRequested: root.logPage().open()
+        }
     }
     function accountSheet() {
-        if (!accountDialog) {
-            accountDialog = accountComponent.createObject(tabStack)
-            addTab(accountDialog)
-        }
+        if (!accountDialog)
+            accountDialog = createTab(accountComponent)
         return accountDialog
     }
 
@@ -661,7 +699,7 @@ Kirigami.ApplicationWindow {
     property var composeWindow: null
     Component {
         id: composeComponent
-        ComposeSheet { ui: uiSettings }
+        ComposeSheet { ui: uiSettings; inTab: true }
     }
     Component {
         id: composeWindowComponent
@@ -675,8 +713,7 @@ Kirigami.ApplicationWindow {
                     root.composeWindow = null
                 })
             } else {
-                composeWindow = composeComponent.createObject(tabStack)
-                addTab(composeWindow)
+                composeWindow = createTab(composeComponent)
             }
         }
         return composeWindow
@@ -1246,9 +1283,9 @@ Kirigami.ApplicationWindow {
                 onClicked: {
                     const head = Mail.statusText.split("  ·  ")[0]
                     if ((Mail.hasAccount || Mail.accountIsLocal) && head.length > 0)
-                        logSheet.openAt(head)
+                        root.logPage().openAt(head)
                     else
-                        logSheet.open()
+                        root.logPage().open()
                 }
                 QQC2.ToolTip.text: "Activity log" + root.keyHint(uiSettings.shortcutLog)
                 QQC2.ToolTip.visible: hovered
@@ -1499,7 +1536,7 @@ Kirigami.ApplicationWindow {
         }
 
         // The central content lives in tabs: the mail view is tab 0
-        // and is always there, and Compose, Settings and opened messages join
+        // and is always there, and Compose, Settings, Log and opened messages join
         // it as they are created. With nothing else open there is only the
         // mail tab, and the strip stays out of the way.
         NativeChrome {
@@ -1507,7 +1544,8 @@ Kirigami.ApplicationWindow {
             anchors.fill: parent
             part: NativeChrome.TabPane
             visible: widgetStyle && tabBarLoader.active
-            readonly property bool hasPane: visible && tabBarRect.height > 0 && contentsRect.height > 0
+            readonly property bool hasPane: visible && tabBarRect.width > 0
+                && tabBarRect.height > 0 && contentsRect.width > 0 && contentsRect.height > 0
             tabBarRect: {
                 const bar = tabBarLoader.item
                 if (!bar || !bar.contentItem)
@@ -1546,8 +1584,16 @@ Kirigami.ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.leftMargin: tabFrame.visible ? tabFrame.frameWidth : 0
                 Layout.rightMargin: tabFrame.visible ? tabFrame.frameWidth : 0
-                Layout.preferredHeight: item ? item.implicitHeight : 0
+                // The first delegate can be measured a layout pass after
+                // loading. Do not let the live strip collapse to zero height.
+                Layout.minimumHeight: active ? Kirigami.Units.gridUnit : 0
+                Layout.preferredHeight: active
+                    ? Math.max(Kirigami.Units.gridUnit, item ? item.implicitHeight : 0) : 0
                 active: root.tabPages.length > 1
+                visible: active
+                // Run after the Loader has published its item and the page
+                // transaction has finished (also covers initial creation).
+                onLoaded: Qt.callLater(root.finishTabChange)
                 sourceComponent: Component {
                 QQC2.TabBar {
                     id: tabBar
@@ -1558,7 +1604,7 @@ Kirigami.ApplicationWindow {
                     readonly property real overlap: Math.min(tabFrame.tabOverlap,
                         Math.max(0, Math.floor(availableWidth / Math.max(1, count)) - 1))
                     readonly property real maximumTabHeight: {
-                        let result = 0
+                        let result = root.tabPages.length > 1 ? Kirigami.Units.gridUnit : 0
                         for (let i = 0; i < count; ++i) {
                             const tab = itemAt(i)
                             if (tab)
@@ -1594,34 +1640,60 @@ Kirigami.ApplicationWindow {
                         }
                     }
 
-                    // Mirrors tabStack on creation as well as on change: the strip
-                    // is built the moment a second tab appears, by which time the
-                    // stack may already be showing it.
-                    Component.onCompleted: currentIndex = tabStack.currentIndex
-
-                    // TabBar sets its own currentIndex when a tab is clicked, so
-                    // the two indices are mirrored rather than bound — a binding
-                    // here would be overwritten by the first click. Assigning an
-                    // unchanged int emits nothing, so this settles immediately.
-                    onCurrentIndexChanged: tabStack.currentIndex = currentIndex
-                    Connections {
-                        target: tabStack
-                        function onCurrentIndexChanged() {
-                            tabBar.currentIndex = tabStack.currentIndex
+                    // The existing TabBar owns its TabButtons. Keep the
+                    // buttons for unchanged pages and modify the Container
+                    // incrementally, rather than resetting every delegate.
+                    function syncPages() {
+                        const pages = root.tabPages
+                        for (let i = count - 1; i >= 0; --i) {
+                            const button = itemAt(i)
+                            if (pages.indexOf(button.modelData) < 0)
+                                removeItem(button)
                         }
+                        for (let i = 0; i < pages.length; ++i) {
+                            if (i < count && itemAt(i).modelData === pages[i])
+                                continue
+                            // Retain existing buttons even if the order changes.
+                            let j = i + 1
+                            while (j < count && itemAt(j).modelData !== pages[i])
+                                ++j
+                            if (j < count) {
+                                moveItem(j, i)
+                            } else {
+                                const button = tabButtonComponent.createObject(tabBar,
+                                    { modelData: pages[i] })
+                                if (!button)
+                                    throw new Error("Cannot create tab button")
+                                insertItem(i, button)
+                            }
+                        }
+                        if (count !== pages.length)
+                            console.error("Mailove: tab button count mismatch")
                     }
 
-                    Repeater {
-                        model: root.tabPages
-                        delegate: QQC2.TabButton {
+                    // During item changes only the stack may change selection.
+                    // Once the buttons exist, mirror the stack back to the bar.
+                    onCurrentIndexChanged: {
+                        if (!root.tabPagesChanging && count === root.tabPages.length
+                                && currentIndex >= 0 && currentIndex < count)
+                            tabStack.currentIndex = currentIndex
+                    }
+                    Connections {
+                        target: tabStack
+                        function onCurrentIndexChanged() { root.syncTabBar() }
+                    }
+
+                    Component {
+                        id: tabButtonComponent
+                        QQC2.TabButton {
                             id: tabButton
                             required property var modelData
-                            required property int index
+                            readonly property int index: root.tabPages.indexOf(modelData)
 
                             // The mail tab is the app itself — it has no close.
                             readonly property bool closable: index > 0
 
-                            Accessible.name: tabButton.modelData.title
+                            Accessible.name: tabButton.modelData ? tabButton.modelData.title : ""
                             // Do not set text: the desktop background paints
                             // its own label. Our RowLayout reserves the close
                             // button space and draws the title exactly once.
@@ -1667,7 +1739,7 @@ Kirigami.ApplicationWindow {
                                     Layout.fillWidth: true
                                     // Live: a compose tab retitles itself Reply or
                                     // Draft, a message tab carries its subject.
-                                    text: tabButton.modelData.title
+                                    text: tabButton.modelData ? tabButton.modelData.title : ""
                                     font: tabButton.font
                                     elide: Text.ElideRight
                                     horizontalAlignment: Text.AlignHCenter
@@ -1698,6 +1770,8 @@ Kirigami.ApplicationWindow {
                 id: tabStack
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                // Pages cannot paint outside the existing tab content area.
+                clip: true
                 // The QStyle owns the pane geometry, including the tab/base
                 // overlap. Keep the actual pages inside its content rectangle.
                 Layout.leftMargin: tabFrame.hasPane ? tabFrame.contentsRect.x : 0

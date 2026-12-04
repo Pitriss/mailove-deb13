@@ -16,9 +16,8 @@ Item {
     /// Tab page contract (see Main.qml).
     property string title: "Settings"
 
-    /// The activity log window, owned by Main.qml so the Ctrl+Shift+L shortcut
-    /// can open it without Settings being up.
-    property var logWindow: null
+    /// Ask Main.qml to open or select the shared activity log tab.
+    signal logRequested()
     signal presentRequested()
     signal closeRequested()
     function present() { presentRequested() }
@@ -1877,10 +1876,7 @@ Item {
                 Kirigami.FormData.label: "Log:"
                 text: "Show activity log…"
                 icon.name: "view-list-text"
-                // A window of its own, not a page here: it is read while
-                // reproducing the problem it is about, and Settings is in
-                // the way of that.
-                onClicked: if (sheet.logWindow) sheet.logWindow.open()
+                onClicked: sheet.logRequested()
             }
             QQC2.Label {
                 Kirigami.FormData.label: ""
