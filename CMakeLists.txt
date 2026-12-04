@@ -1,6 +1,14 @@
 cmake_minimum_required(VERSION 3.20)
-set(MAILOVE_BUILD_VERSION "3.9.0" CACHE STRING "Mailove version (release tag without v)")
+set(MAILOVE_BUILD_VERSION "3.9.1" CACHE STRING "Downstream version (release tag without v)")
+set(_mailove_version_component "(0|[1-9][0-9]?[0-9]?[0-9]?)")
+if(NOT MAILOVE_BUILD_VERSION MATCHES "^${_mailove_version_component}\\.${_mailove_version_component}\\.${_mailove_version_component}$")
+    message(FATAL_ERROR "MAILOVE_BUILD_VERSION must be X.Y.Z (no fourth version component)")
+endif()
+unset(_mailove_version_component)
 project(mailove VERSION "${MAILOVE_BUILD_VERSION}" LANGUAGES CXX)
+# Distribution identity only. Keep the executable, application ID and user
+# data locations unchanged when replacing an older installation.
+set(MAILOVE_PACKAGE_NAME "mailove-deb13")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -247,7 +255,7 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/packaging/changelog" MAILOVE_UPSTREAM_CHA
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/packaging/changelog")
 string(TIMESTAMP MAILOVE_CHANGELOG_DATE "%a, %d %b %Y %H:%M:%S +0000" UTC)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/changelog.deb13"
-    "mailove (${PROJECT_VERSION}-1) trixie; urgency=medium\n\n  * Debian 13 / Devuan 6 compatible build.\n\n -- Mailove Debian fork <5106460+Pitriss@users.noreply.github.com>  ${MAILOVE_CHANGELOG_DATE}\n\n${MAILOVE_UPSTREAM_CHANGELOG}")
+    "${MAILOVE_PACKAGE_NAME} (${PROJECT_VERSION}-1) trixie; urgency=medium\n\n  * Downstream Debian 13 / Devuan 6 release. See DOWNSTREAM.md.\n\n -- Mailove downstream <5106460+Pitriss@users.noreply.github.com>  ${MAILOVE_CHANGELOG_DATE}\n\n${MAILOVE_UPSTREAM_CHANGELOG}")
 add_custom_command(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/changelog.gz
     COMMAND ${CMAKE_COMMAND} -E copy
@@ -275,18 +283,19 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/mailove.1.gz
 
 install(FILES packaging/copyright
               ${CMAKE_CURRENT_BINARY_DIR}/changelog.gz
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/mailove)
+              DOWNSTREAM.md
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${MAILOVE_PACKAGE_NAME})
 
 # Debian packaging: `cmake --build build --target package-deb`, which leaves
-# mailove_<version>-1_<arch>.deb in the project root (see the target below).
+# mailove-deb13_<version>-1_<arch>.deb in the project root (see the target below).
 # Shared-library Depends are computed by dpkg-shlibdeps; the extra Depends
 # below are runtime-only QML/data packages the linker can't see (QML modules
 # are loaded by name, the org.kde.desktop style is forced in main.cpp, and
 # icons come from the Breeze theme).
 set(CPACK_GENERATOR DEB)
-set(CPACK_PACKAGE_NAME mailove)
-set(CPACK_PACKAGE_VENDOR "Daniel Duris")
-set(CPACK_PACKAGE_CONTACT "Daniel Duris <dusoft@staznosti.sk>")
+set(CPACK_PACKAGE_NAME "${MAILOVE_PACKAGE_NAME}")
+set(CPACK_PACKAGE_VENDOR "Pitriss")
+set(CPACK_PACKAGE_CONTACT "Mailove downstream <5106460+Pitriss@users.noreply.github.com>")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "The fast KDE email client")
 set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "https://github.com/Pitriss/mailove-deb13")
 set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "Mailove is an IMAP and JMAP mail client focused on speed and safe message viewing.
@@ -294,7 +303,7 @@ It caches headers, bodies and the folder tree in SQLite for instant,
 offline-capable browsing and full-text search, and renders HTML mail in a
 sandboxed QtWebEngine view that blocks all remote content until you opt in. Built for KDE.
 
-Licensed under the LGPL-3.0-or-later; see /usr/share/doc/mailove/copyright.")
+Licensed under the LGPL-3.0-or-later; see /usr/share/doc/${MAILOVE_PACKAGE_NAME}/copyright.")
 set(CPACK_STRIP_FILES ON)
 set(CPACK_PACKAGING_INSTALL_PREFIX /usr)
 set(CPACK_DEBIAN_PACKAGE_SECTION mail)
@@ -307,12 +316,16 @@ execute_process(COMMAND dpkg --print-architecture
 if(NOT MAILOVE_DEB_ARCH)
     set(MAILOVE_DEB_ARCH amd64)
 endif()
-# CPack default version drops the fourth component.
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_DEBIAN_PACKAGE_NAME "${MAILOVE_PACKAGE_NAME}")
 set(CPACK_DEBIAN_PACKAGE_VERSION "${PROJECT_VERSION}")
 set(CPACK_DEBIAN_PACKAGE_RELEASE "1")
 set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "${MAILOVE_DEB_ARCH}")
-set(CPACK_DEBIAN_FILE_NAME "mailove_${PROJECT_VERSION}-${CPACK_DEBIAN_PACKAGE_RELEASE}_${MAILOVE_DEB_ARCH}.deb")
+set(CPACK_DEBIAN_FILE_NAME "${MAILOVE_PACKAGE_NAME}_${PROJECT_VERSION}-${CPACK_DEBIAN_PACKAGE_RELEASE}_${MAILOVE_DEB_ARCH}.deb")
+# Both packages install the same application paths. Replace the old package
+# instead of claiming compatibility via Provides: mailove.
+set(CPACK_DEBIAN_PACKAGE_CONFLICTS "mailove")
+set(CPACK_DEBIAN_PACKAGE_REPLACES "mailove")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "\
 qml6-module-org-kde-kirigami, \
@@ -350,7 +363,10 @@ if(NOT MAILOVE_RPM_ARCH)
     set(MAILOVE_RPM_ARCH x86_64)
 endif()
 set(CPACK_RPM_PACKAGE_ARCHITECTURE "${MAILOVE_RPM_ARCH}")
-set(CPACK_RPM_FILE_NAME "mailove-${PROJECT_VERSION}-1.${MAILOVE_RPM_ARCH}.rpm")
+set(CPACK_RPM_PACKAGE_NAME "${MAILOVE_PACKAGE_NAME}")
+set(CPACK_RPM_FILE_NAME "${MAILOVE_PACKAGE_NAME}-${PROJECT_VERSION}-1.${MAILOVE_RPM_ARCH}.rpm")
+set(CPACK_RPM_PACKAGE_CONFLICTS "mailove")
+set(CPACK_RPM_PACKAGE_OBSOLETES "mailove")
 set(CPACK_RPM_PACKAGE_RELEASE 1)
 set(CPACK_RPM_PACKAGE_LICENSE "LGPL-3.0-or-later")
 set(CPACK_RPM_PACKAGE_GROUP "Applications/Internet")
@@ -388,12 +404,13 @@ include(CPack)
 # The version, for anything outside CMake that needs it — packaging/build-appimage.sh
 # names the AppImage from this rather than parsing project() out of this file.
 file(WRITE "${CMAKE_BINARY_DIR}/mailove-version.txt" "${PROJECT_VERSION}\n")
+file(WRITE "${CMAKE_BINARY_DIR}/mailove-package-name.txt" "${MAILOVE_PACKAGE_NAME}\n")
 
 # Every release artifact lands in the project root, named with its version, so
 # builds are never hunted for inside a build tree:
 #
-#   cmake --build build --target package-deb   → mailove_<version>-1_<arch>.deb
-#   cmake --build build --target package-rpm   → mailove-<version>-1.<arch>.rpm
+#   cmake --build build --target package-deb   → mailove-deb13_<version>-1_<arch>.deb
+#   cmake --build build --target package-rpm   → mailove-deb13-<version>-1.<arch>.rpm
 #   cmake --build build --target packages      → all three, via build-appimage.sh
 #
 # Named "packages", not "package": include(CPack) above already defines that

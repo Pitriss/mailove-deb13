@@ -425,6 +425,7 @@ int main(int argc, char *argv[])
     // has no session to announce it — leaves it unset and every icon renders
     // as an empty square. Only overridden when nothing usable is configured,
     // so a user's own theme still wins.
+    QIcon::setThemeSearchPaths(ThemeIcons::searchPaths());
     if (QIcon::fallbackThemeName().isEmpty())
         QIcon::setFallbackThemeName(QStringLiteral("breeze"));
     if (QIcon::themeName().isEmpty()) {
@@ -532,9 +533,11 @@ int main(int argc, char *argv[])
     {
     TrayController tray(appIcon);
     ImportFolderPicker importFolderPicker;
+    ThemeIcons themeIcons;
     QQmlApplicationEngine engine;
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "SystemTray", &tray);
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "ImportFolderPicker", &importFolderPicker);
+    qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "ThemeIcons", &themeIcons);
     engine.rootContext()->setContextProperty(QStringLiteral("mailoveQtRuntimeVersion"),
                                              QString::fromLatin1(qVersion()));
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "Mail", &client);

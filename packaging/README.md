@@ -9,7 +9,7 @@ cmake -B build -S . -G Ninja -DMAILOVE_REQUIRE_OPENPGP=ON
 cmake --build build --target package-deb
 ```
 
-That leaves `mailove_<version>-1_<arch>.deb` in the **project root**,
+That leaves `mailove-deb13_<version>-1_<arch>.deb` in the **project root**,
 not inside the build tree, and removes
 CPack's staging directory afterwards. Each generator stages in its own
 directory (`build/cpack-deb`, `build/cpack-rpm`) so that `--target packages`,
@@ -35,15 +35,16 @@ Debian has no `License` control field — the author and licence live elsewhere:
 |-------|------|
 | `Maintainer:` control field | `CPACK_PACKAGE_CONTACT` in `CMakeLists.txt` |
 | `Homepage:` control field | `CPACK_DEBIAN_PACKAGE_HOMEPAGE` |
-| `/usr/share/doc/mailove/copyright` | `packaging/copyright` (DEP-5, LGPL-3.0-or-later) |
-| `/usr/share/doc/mailove/changelog.gz` | `packaging/changelog` — mandatory for a native package |
+| `/usr/share/doc/mailove-deb13/copyright` | `packaging/copyright` (DEP-5, LGPL-3.0-or-later) |
+| `/usr/share/doc/mailove-deb13/changelog.gz` | Generated downstream header plus `packaging/changelog` |
+| `/usr/share/doc/mailove-deb13/DOWNSTREAM.md` | Downstream changes and maintenance policy |
 | `/usr/share/man/man1/mailove.1.gz` | `packaging/mailove.1` |
 | Software-centre "developer" | `<developer>` in the AppStream metainfo |
 
 ### GitHub Actions and prepared build images
 
 The release workflow (`debian-release.yml`) builds Mailove **only** on a
-`v*` tag push. Branch pushes, pull requests and manual dispatch never build
+`vX.Y.Z` tag push (three numeric version components). Branch pushes, pull requests and manual dispatch never build
 or release Mailove. AMD64 is required; experimental ARM64 has its own native
 runner and cannot delay or prevent AMD64 release publication.
 
@@ -80,24 +81,32 @@ after its own successful build and clean installation smoke test. Both smoke
 tests still install the actual package in a fresh Debian 13 container, without
 preinstalled development dependencies, to verify its runtime dependencies.
 
-Release tags have the form `vX.Y.Z` or `vX.Y.Z.N`. The tag supplies the CMake
-version; the Debian revision is `1`, e.g. `v3.9.0.1` produces
-`mailove_3.9.0.1-1_amd64.deb`. The fourth component can be incremented for
-fork-specific releases. For a new upstream version, update the CMake default,
-upstream changelog and metainfo. CMake generates the Debian changelog header.
+Release tags have the form `vX.Y.Z` and supply the CMake version. The Debian
+revision stays `1`, e.g. `v3.9.1` produces `mailove-deb13_3.9.1-1_amd64.deb`.
+The downstream versions advance independently; do not add a fourth component
+or rewrite historical tags. Existing four-component release tags remain valid
+history, and their matching compiler caches may still be restored. Update the
+CMake default and [DOWNSTREAM.md](../DOWNSTREAM.md) as part of release
+preparation. CMake generates the Debian changelog header.
+
+The downstream package conflicts with and replaces `mailove` because both
+install the same executable and desktop entry. It does not declare `Provides:
+mailove`. Installing the new package with apt removes the previous package
+without deleting user data. The executable (`mailove`), application ID,
+settings, cache and credential storage keep their existing identities.
 
 Each package has its architecture-specific `SHA256SUMS-amd64` or
 `SHA256SUMS-arm64` file. Install the same matching-architecture package on
-Debian 13 or Devuan 6 with `sudo apt-get install ./mailove_<version>-1_<arch>.deb`.
+Debian 13 or Devuan 6 with `sudo apt-get install ./mailove-deb13_<version>-1_<arch>.deb`.
 The workflow tests installation and GUI startup in a clean Debian container;
 Devuan compatibility uses the same native libraries, without systemd services.
 The original project remains credited; this fork uses its own release endpoint.
 QtWebEngine sandbox disabling is limited to disposable CI test containers.
 
-The package is lintian-clean; check after changes with:
+Check the actual package against Debian packaging rules with:
 
 ```sh
-lintian build/mailove_1.0_amd64.deb
+lintian ./mailove-deb13_3.9.1-1_amd64.deb
 ```
 
 # Packaging Mailove as an AppImage
@@ -117,7 +126,7 @@ All three data files are installed by CMake into the standard XDG locations
 ## Build
 
 ```sh
-packaging/build-appimage.sh          # → <project root>/Mailove-<version>-x86_64.AppImage
+packaging/build-appimage.sh          # → <project root>/mailove-deb13-<version>-x86_64.AppImage
 cmake --build build --target packages   # both the .deb and the AppImage
 ```
 
@@ -126,7 +135,11 @@ writes to `mailove-version.txt` in the AppImage build tree — the script reads 
 from there rather than keeping a second copy of the number. The artifact lands
 in the project root whichever directory the script is run from.
 
-Environment overrides: `OUTPUT`, `BUILD_DIR`, `JOBS`, and the Qt path vars
+The downstream CI publishes only `.deb` packages; locally built AppImages
+have no default update feed. Supply `UPDATE_INFORMATION` explicitly if you
+publish an AppImage and its update metadata yourself.
+
+Environment overrides: `OUTPUT`, `BUILD_DIR`, `JOBS`, `UPDATE_INFORMATION`, and the Qt path vars
 (`QML_DIR`, `QT_LIBEXEC`, `QT_RESOURCES`, `QT_TRANSLATIONS`) if autodetection is
 wrong for your distro.
 

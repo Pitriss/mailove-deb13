@@ -11,7 +11,7 @@
 #   packaging/build-appimage.sh            # release build, downloads tools if missing
 #   OUTPUT=mailove.AppImage packaging/build-appimage.sh
 #
-# The result is written to the project root as Mailove-<version>-x86_64.AppImage,
+# The result is written to the project root as mailove-deb13-<version>-x86_64.AppImage,
 # whatever directory the script is invoked from — the version comes from
 # project() in CMakeLists.txt via the file the configure step writes.
 #
@@ -107,7 +107,9 @@ version="$(cat "$build_dir/mailove-version.txt" 2>/dev/null || true)"
 # Absolute: linuxdeploy writes into the working directory, and the artifact
 # belongs in the project root however the script was invoked. An OUTPUT that is
 # already a path is taken as given — the rooting is a default, not a rule.
-output="${OUTPUT:-Mailove-$version-x86_64.AppImage}"
+package_name="$(cat "$build_dir/mailove-package-name.txt")"
+[[ -n "$package_name" ]] || { echo "no downstream package name" >&2; exit 1; }
+output="${OUTPUT:-$package_name-$version-x86_64.AppImage}"
 [[ "$output" == /* ]] || output="$here/$output"
 
 log "Building"
@@ -469,10 +471,9 @@ fi
 
 # --- 8. pack the AppImage ------------------------------------------------
 log "Packing $(basename "$output")"
-# Update information, so AppImageUpdate and friends can fetch the next release
-# by delta. It points at the .zsync of the latest GitHub release, which
-# appimagetool writes next to the AppImage — upload both to the release.
-# UPDATE_INFORMATION overrides it (as with linuxdeploy); empty leaves it out.
-update_info="${UPDATE_INFORMATION-gh-releases-zsync|nekromoff|mailove|latest|Mailove-*-x86_64.AppImage.zsync}"
+# No default upstream update feed: this is an independent downstream, and
+# the release CI does not publish AppImages or .zsync assets. A distributor
+# building one can still supply its own UPDATE_INFORMATION explicitly.
+update_info="${UPDATE_INFORMATION:-}"
 ARCH=x86_64 "$tools_dir/appimagetool" ${update_info:+-u "$update_info"} "$appdir" "$output"
 log "Done: $output (hosts below glibc $glibc_needed run on the bundled one)"

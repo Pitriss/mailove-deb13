@@ -289,6 +289,80 @@ Item {
         app.setPalette(originalPalette);
     }
 
+    // Entirely synthetic themes: no assumptions about an installed desktop
+    // or theme. Verify both name and inheritance precedence before fallback.
+    {
+        QTemporaryDir directory;
+        const QString prefix = directory.filePath(QStringLiteral("custom-prefix"));
+        const QString icons = QDir(prefix).filePath(QStringLiteral("share/icons"));
+        const QString bin = QDir(prefix).filePath(QStringLiteral("bin"));
+        check(directory.isValid() && QDir().mkpath(bin), "isolated icon prefix");
+        const auto makeTheme = [&](const QString &theme, const QString &parent) {
+            const QString root = QDir(icons).filePath(theme);
+            const bool made = QDir().mkpath(QDir(root).filePath(QStringLiteral("22x22/actions")))
+                && QDir().mkpath(QDir(root).filePath(QStringLiteral("48x48/actions")));
+            QSettings index(QDir(root).filePath(QStringLiteral("index.theme")), QSettings::IniFormat);
+            index.setValue(QStringLiteral("Icon Theme/Name"), theme);
+            index.setValue(QStringLiteral("Icon Theme/Inherits"), parent);
+            index.setValue(QStringLiteral("Icon Theme/Directories"),
+                           QStringList{QStringLiteral("22x22/actions"), QStringLiteral("48x48/actions")});
+            for (const auto &size : {22, 48}) {
+                const QString key = QStringLiteral("%1x%1/actions/").arg(size);
+                index.setValue(key + QStringLiteral("Size"), size);
+                index.setValue(key + QStringLiteral("Type"), QStringLiteral("Fixed"));
+            }
+            index.sync();
+            return made && index.status() == QSettings::NoError;
+        };
+        check(makeTheme(QStringLiteral("selected"), QStringLiteral("parent"))
+              && makeTheme(QStringLiteral("parent"), QStringLiteral("selected"))
+              && makeTheme(QStringLiteral("fallback"), QString()), "icon themes with cyclic inheritance");
+        const auto makeIcon = [&](const QString &theme, const QString &name, int size, Qt::GlobalColor color) {
+            const QString file = QDir(icons).filePath(QStringLiteral("%1/%2x%2/actions/%3.png")
+                                                        .arg(theme).arg(size).arg(name));
+            QPixmap image(size, size);
+            image.fill(color);
+            check(image.save(file), "write synthetic icon");
+            return file;
+        };
+        const QString alternate = makeIcon(QStringLiteral("selected"), QStringLiteral("configure"), 22, Qt::red);
+        makeIcon(QStringLiteral("selected"), QStringLiteral("configure"), 48, Qt::green);
+        makeIcon(QStringLiteral("parent"), QStringLiteral("settings-configure"), 22, Qt::blue);
+        const QString inherited = makeIcon(QStringLiteral("parent"), QStringLiteral("text-x-log"), 22, Qt::yellow);
+        makeIcon(QStringLiteral("fallback"), QStringLiteral("settings-configure"), 22, Qt::black);
+        const QStringList names{QStringLiteral("settings-configure"), QStringLiteral("configure")};
+        check(ThemeIcons::findIconFile(QStringLiteral("selected"), {icons}, names, 22) == alternate,
+              "selected-theme alternative beats inherited modern name and chooses the requested size");
+        check(ThemeIcons::findIconFile(QStringLiteral("selected"), {icons},
+                    {QStringLiteral("view-list-text"), QStringLiteral("text-x-log")}, 22) == inherited,
+              "inherited-theme alternatives are supported");
+        check(ThemeIcons::findIconFile(QStringLiteral("selected"), {icons},
+                    {QStringLiteral("missing")}, 22).isEmpty(), "inheritance cycles terminate without guessing");
+        const QByteArray oldPath = qgetenv("PATH");
+        const bool hadPath = qEnvironmentVariableIsSet("PATH");
+        qputenv("PATH", QFile::encodeName(bin) + QDir::listSeparator().toLatin1() + oldPath);
+        check(ThemeIcons::searchPaths().contains(icons), "nonstandard installation prefixes discovered from PATH");
+        if (hadPath)
+            qputenv("PATH", oldPath);
+        else
+            qunsetenv("PATH");
+
+        const auto oldRoots = QIcon::themeSearchPaths();
+        const auto oldTheme = QIcon::themeName();
+        const auto oldFallback = QIcon::fallbackThemeName();
+        QIcon::setThemeSearchPaths({icons});
+        QIcon::setThemeName(QStringLiteral("selected"));
+        QIcon::setFallbackThemeName(QStringLiteral("fallback"));
+        ThemeIcons resolver;
+        const auto resolved = resolver.resolve(names, 22);
+        check(resolved.value(QStringLiteral("name")).toString().isEmpty()
+              && resolved.value(QStringLiteral("source")).toUrl().toLocalFile() == alternate,
+              "toolbar receives the exact theme asset rather than an implicit fallback");
+        QIcon::setThemeName(oldTheme);
+        QIcon::setFallbackThemeName(oldFallback);
+        QIcon::setThemeSearchPaths(oldRoots);
+    }
+
     QPixmap pixmap(32, 32);
     pixmap.fill(Qt::blue);
     const QIcon base(pixmap);

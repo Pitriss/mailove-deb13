@@ -14,9 +14,9 @@ case "$arch" in amd64|arm64) ;; *) fail "Unsupported architecture: $arch" ;; esa
 for tool in file dpkg-shlibdeps; do
     command -v "$tool" >/dev/null || fail "Missing packaging tool: $tool (run packaging/install-deb13-deps.sh)"
 done
-[[ "$ref" == refs/tags/* ]] || fail 'CI requires a release tag (refs/tags/vX.Y.Z or refs/tags/vX.Y.Z.N)'
+[[ "$ref" == refs/tags/* ]] || fail 'CI requires a release tag (refs/tags/vX.Y.Z)'
 tag=${ref#refs/tags/}
-[[ $tag =~ ^v(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2,3}$ ]] || fail "Invalid release tag: $tag (use vX.Y.Z or vX.Y.Z.N)"
+[[ $tag =~ ^v(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}$ ]] || fail "Invalid release tag: $tag (use vX.Y.Z)"
 args=(-S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMAILOVE_OPENPGP=ON -DMAILOVE_REQUIRE_OPENPGP=ON "-DMAILOVE_BUILD_VERSION=${tag#v}")
 # CI supplies a persistent cache directory; local builds need not use ccache.
 if [[ -n ${CCACHE_DIR:-} ]]; then
@@ -27,6 +27,8 @@ fi
 cmake "${args[@]}"
 version=$(cat build/mailove-version.txt)
 [[ "$version" == "${tag#v}" ]] || fail 'CMake version does not match tag'
+package_name=$(cat build/mailove-package-name.txt)
+[[ "$package_name" == mailove-deb13 ]] || fail 'Incorrect downstream package identity'
 cmake --build build --parallel "${JOBS:-2}"
 if [[ -n ${CCACHE_DIR:-} ]]; then
     ccache --show-stats
@@ -67,9 +69,12 @@ for test in viewertest cssegresstest; do
         timeout --kill-after=10s 180s dbus-run-session -- xvfb-run -a "$bin"
 done
 cmake --build build --parallel "${JOBS:-2}" --target package-deb
-name="mailove_${version}-1_${arch}.deb"
+name="${package_name}_${version}-1_${arch}.deb"
 [[ -s "$name" ]] || fail "Missing package: $name"
-[[ $(dpkg-deb -f "$name" Package) == mailove ]] || fail 'Incorrect package name'
+[[ $(dpkg-deb -f "$name" Package) == "$package_name" ]] || fail 'Incorrect package name'
+[[ $(dpkg-deb -f "$name" Conflicts) == mailove ]] || fail 'Missing old-package conflict'
+[[ $(dpkg-deb -f "$name" Replaces) == mailove ]] || fail 'Missing old-package replacement'
+[[ -z $(dpkg-deb -f "$name" Provides) ]] || fail 'Unexpected compatibility alias'
 [[ $(dpkg-deb -f "$name" Version) == "$version-1" ]] || fail 'Incorrect package version'
 [[ $(dpkg-deb -f "$name" Architecture) == "$arch" ]] || fail 'Incorrect package architecture'
 deps=$(dpkg-deb -f "$name" Depends)
@@ -82,7 +87,8 @@ contents=$(dpkg-deb --fsys-tarfile "$name" | tar -tf -)
 for path in usr/bin/mailove usr/share/applications/org.mailove.Mailove.desktop \
     usr/share/icons/hicolor/scalable/apps/org.mailove.Mailove.svg \
     usr/share/metainfo/org.mailove.Mailove.metainfo.xml \
-    usr/share/doc/mailove/changelog.gz usr/share/doc/mailove/copyright \
+    "usr/share/doc/$package_name/changelog.gz" "usr/share/doc/$package_name/copyright" \
+    "usr/share/doc/$package_name/DOWNSTREAM.md" \
     usr/share/man/man1/mailove.1.gz; do
     grep -Fxq "./$path" <<< "$contents" || fail "Missing packaged file: $path"
 done

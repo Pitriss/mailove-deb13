@@ -1,0 +1,184 @@
+# Mailove downstream changes
+
+This document records the changes introduced by the independently maintained
+[Mailove downstream project](https://github.com/Pitriss/mailove-deb13).
+Its purpose is to explain what differs from the original application, why
+those changes exist, and which downstream release contains them. It is not a
+copy of the upstream changelog.
+
+## Upstream baseline and project direction
+
+- Original project: [nekromoff/mailove](https://github.com/nekromoff/mailove).
+- Original author: Daniel Duris (see [ABOUT.md](ABOUT.md)).
+- Baseline: upstream Mailove 3.9.0, commit
+  [`b00e3d9`](https://github.com/nekromoff/mailove/commit/b00e3d9e49f1eedc54ef8c4c376d21f52b95a573)
+  (`b00e3d9e49f1eedc54ef8c4c376d21f52b95a573`).
+- License: [LGPL-3.0-or-later](LICENSE), with original copyright notices and
+  attribution retained.
+
+This is a downstream project, not an upstream compatibility branch. Its
+priorities are making Mailove available to users and improving everyday use,
+desktop integration and native packaging. The original repository is retained
+as a historical reference; this repository is the maintained development and
+release source. There is no requirement to keep downstream changes compatible
+with future upstream releases or to synchronize with upstream automatically.
+
+The initial native packaging targets are Debian 13 (Trixie) and Devuan 6
+(Excalibur). Application behavior and UI changes should be portable across
+supported Qt 6 environments, not tailored to particular machines, desktop
+sessions or icon themes. Respect user-selected styles, palettes, fonts and
+icons. Avoid changes to system or desktop configuration simply to make the
+application work.
+
+## Unreleased
+
+No changes recorded.
+
+## Released changes
+
+### v3.9.1 - Independent package identity and desktop UI
+
+Release: [v3.9.1](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.1).
+
+- **Icon theme resolution:** prefer standard icon names and semantic aliases
+  in the selected theme and its declared inheritance before toolkit fallback.
+  Discover icon locations through Qt, XDG and installation prefixes rather
+  than a specific desktop or distribution. Initially used by the Settings and
+  Activity log toolbar buttons.
+- **Main window appearance:** give the existing TabBar and TabButton controls
+  a connected tab-frame appearance; visually distinguish account headers from
+  folder rows; use theme-colored folder and expand/collapse icons for both the
+  live and cached folder trees, including selected rows and the Outbox.
+- **Independent package identity and versioning:** rename the distribution
+  package and release artifacts to `mailove-deb13`, matching the maintained
+  repository. Starting with `v3.9.1`, releases use `vX.Y.Z` without a fourth
+  component. Preserve historical tags, and keep
+  their versions readable by the update checker.
+- Declare a conflict with, and replacement of, the old `mailove` package
+  without providing a compatibility alias. Retain the application name,
+  executable, desktop ID, configuration, cache and credential storage.
+  Update the native packaging, AppStream package name, release workflow and
+  installation instructions. Include this document in the installed package.
+- Align the existing local RPM and AppImage output names with the downstream
+  package identity. Do not embed an upstream AppImage update feed. Release CI
+  still publishes only native Debian packages; existing GHCR build images and
+  compatible historical compiler caches remain reusable.
+
+Verification at release preparation: the local application build and update
+checker regression tests passed. The amd64 CPack build and package identity,
+version, architecture, maintainer, conflict and replacement fields were
+verified. Release CI and interactive verification of the new UI and icon
+theme handling are not yet confirmed.
+
+### v3.9.0.5 - Import dialog integration
+
+Commit: [`9d99312`](https://github.com/Pitriss/mailove-deb13/commit/9d99312948bbcf5f4ce7e84e5a8944d2a9adcb11).
+
+- Replace the mail import's Qt Quick folder chooser with a Qt Widgets
+  directory picker using the application's palette, including its headers.
+- Show hidden directories by default so profile directories such as
+  `.thunderbird` can be selected. Ctrl+H toggles hidden entries; the existing
+  context-menu option remains available.
+- Keep the existing mbox import operation and other file dialogs unchanged.
+- Extend desktop integration tests with dark-palette and hidden-directory
+  checks.
+
+### v3.9.0.4 - Desktop themes, system tray and unread badge
+
+Commit: [`0ec8c6f`](https://github.com/Pitriss/mailove-deb13/commit/0ec8c6f5b1cf25b7ce9652a5aff8ce2b6509f3b2).
+
+- Integrate qt6ct custom palettes and the selected widget style's default
+  palette with the Qt application and Kirigami theme. Support older qt6ct
+  palette files and refresh the palette when relevant settings change.
+- Bridge palette colors through a temporary application-specific color scheme
+  without editing desktop or system settings. Keep native platform behavior
+  when the qt6ct bridge is not applicable.
+- Add a System tray settings page with opt-in tray use, close-to-tray and
+  unread-count badge options. A tray click hides or restores the main window;
+  its menu also offers an explicit Quit action. Preserve normal window
+  behavior when no usable tray host is available.
+- Count unread Inbox messages across configured non-local accounts using
+  the existing unread-count data. Do not add a separate server polling loop.
+  A zero count leaves the normal icon intact; counts above 99 are displayed
+  as `99+`, with the precise count in the tooltip.
+- Respect the configured icon theme rather than replacing it merely because
+  an individual icon is absent. Embed an application icon fallback.
+- Add `--theme-diagnostics` and regression tests for desktop palettes, tray
+  behavior, badges and persisted settings.
+
+### v3.9.0.3 - Main window toolbar and About page
+
+Commit: [`bd6fafa`](https://github.com/Pitriss/mailove-deb13/commit/bd6fafa6169500dbe47a48ed01cd3281ec6aa429).
+
+- Replace the large title/status area with an icon-only toolbar: Compose and
+  Refresh on the left, Settings and Activity log on the right.
+- Move status text, update indicators, busy state and sending progress to the
+  bottom of the page. Give the existing application activity log its own
+  toolbar action.
+- Keep About in Settings and display the application version and runtime Qt
+  version as ordinary labeled fields.
+
+### v3.9.0.2 - Prepared build images and reusable compiler cache
+
+Commit: [`534534f`](https://github.com/Pitriss/mailove-deb13/commit/534534f0ea867ad81feb35909abe08a8ef9b1a01).
+
+- Prepare native Debian 13 build images for amd64 and arm64 in GHCR using a
+  separate manually triggered workflow. Include the missing `file` packaging
+  utility in the build dependencies.
+- Reuse build images across release tags; rebuild them when their inputs
+  change or to refresh distribution packages.
+- Reuse optional ccache artifacts across release tags, keyed by architecture
+  and build image ID. Cache transfer failures do not block release builds.
+- Retain clean-container package installation and QML startup checks before
+  publication, and independent publication of the experimental arm64 asset.
+
+### v3.9.0.1 - Initial Debian 13 / Devuan 6 port
+
+Commit: [`d1e52a1`](https://github.com/Pitriss/mailove-deb13/commit/d1e52a190e2457b9713ff126f6b1e9d446368d80).
+
+- Adapt KMime and KIMAP API usage to the libraries available on Debian 13 and
+  Devuan 6, using a compatibility header for ownership, decoded bodies and
+  CRLF encoding. Adapt the affected MIME handling and regression tests.
+- Use the Kirigami search-field focus API available in the target release.
+- Correct native build and runtime dependencies, including Qt Quick modules,
+  KDE desktop controls, SQLite and SASL OAuth support.
+- Derive release versions from Git tags, preserve the fourth version component
+  in CPack, generate the Debian changelog header and use Debian revision `-1`.
+  Require OpenPGP support for release builds.
+- Add tag-only CI for native amd64 packages (required) and native arm64
+  packages (experimental). Run regression tests, verify installation and
+  QML startup in a clean Debian 13 container, and publish packages with
+  architecture-specific SHA-256 checksums in GitHub Releases.
+- Redirect default update checks and package metadata to this repository's
+  own release and issue endpoints; preserve upstream authorship and license.
+
+The first tag's CI run failed at the packaging stage. The build-image and
+packaging corrections in v3.9.0.2 resolved that failure.
+
+## Build and verification scope
+
+The release workflow runs on version tags, not ordinary branch pushes.
+AMD64 is the required release architecture; ARM64 is experimental and must
+not block the AMD64 release. See [packaging documentation](packaging/README.md)
+for build commands, image preparation, and package validation.
+
+The last CI-verified release at preparation of v3.9.1, [v3.9.0.5](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.0.5),
+passed both native build/test/install jobs and published both architecture
+packages and their checksums ([CI run](https://github.com/Pitriss/mailove-deb13/actions/runs/47241178382)).
+A successful Debian container smoke test is not a substitute for interactive
+verification of desktop integration on a user's system or a real Devuan
+installation. Record such checks separately rather than implying they passed.
+
+## Maintaining this document
+
+Update this file in the same patch or commit as each meaningful downstream
+change (including build, packaging, UI and behavior changes). Use concise
+English and describe the actual behavior and reason for the change. Add new
+work to the Unreleased section; identify pending work and known limitations
+explicitly. At release time, move completed changes into the appropriate
+version section with a commit or release link and remove any duplicate
+pending entry. Record test results only when verified.
+
+Keep the original upstream baseline fixed unless the project explicitly
+adopts another upstream revision. Preserve upstream attribution and history.
+Do not treat this file as an upstream merge or synchronization requirement.

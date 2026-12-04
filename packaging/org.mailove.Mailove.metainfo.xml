@@ -22,7 +22,7 @@
   <!-- Links the component to the Debian package. Without it Discover cannot
        match this metadata to the installed package and falls back to the
        control file, which has no author or licence field. -->
-  <pkgname>mailove</pkgname>
+  <pkgname>mailove-deb13</pkgname>
   <launchable type="desktop-id">org.mailove.Mailove.desktop</launchable>
   <provides>
     <binary>mailove</binary>

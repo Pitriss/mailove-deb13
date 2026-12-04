@@ -69,6 +69,15 @@ int main(int argc, char *argv[])
               == QLatin1String("3.1.4"),
           QStringLiteral("three components parse"));
 
+    // The independently versioned downstream moves from the historical
+    // four-component tags to three. Keep reading the historical versions.
+    check(versionFrom("https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.1")
+              == QLatin1String("3.9.1"),
+          QStringLiteral("downstream release tag parses"));
+    check(versionFrom("https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.0.5")
+              == QLatin1String("3.9.0.5"),
+          QStringLiteral("historical downstream release tag still parses"));
+
     // --- tags that are not versions -----------------------------------------
     for (const auto *tag : {"SECURITY: act now", "latest", "", "3.0-rc1", "../../etc/passwd",
                             "99999", "<b>3.0</b>", "3.0;rm -rf /"}) {
@@ -110,6 +119,8 @@ int main(int argc, char *argv[])
         {"3.6.1", "3.6", true},   // the 3.6.1 release seen from a 3.6 install
         {"3.6", "3.6.1", false},  // ...and not the other way round
         {"3.6.1", "3.6.1", false},
+        {"3.9.1", "3.9.0.5", true},
+        {"3.9.0.5", "3.9.1", false},
         {"10.0", "9.9", true},
         {"4", "3.0", true},
     };

@@ -2,7 +2,7 @@ name: Debian 13 / Devuan 6 packages
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 defaults:
   run:
@@ -84,12 +84,12 @@ jobs:
       - name: Verify install and QML startup in a clean Trixie container
         run: |
           docker run --rm --shm-size=1g -v "$GITHUB_WORKSPACE/dist:/packages:ro" debian:trixie \
-            bash -euc 'apt-get update; apt-get install -y --no-install-recommends /packages/*.deb xvfb xauth dbus-x11 fonts-dejavu-core; useradd -m smoke; runuser -u smoke -- env QT_QUICK_BACKEND=software QTWEBENGINE_DISABLE_SANDBOX=1 timeout --kill-after=10s 90s dbus-run-session -- xvfb-run -a mailove --smoke-test'
+            bash -euc 'apt-get update; apt-get install -y --no-install-recommends /packages/mailove-deb13_*.deb xvfb xauth dbus-x11 fonts-dejavu-core; useradd -m smoke; runuser -u smoke -- env QT_QUICK_BACKEND=software QTWEBENGINE_DISABLE_SANDBOX=1 timeout --kill-after=10s 90s dbus-run-session -- xvfb-run -a mailove --smoke-test'
       - uses: actions/upload-artifact@v4
         with:
-          name: mailove-amd64
+          name: mailove-deb13-amd64
           path: |
-            dist/*.deb
+            dist/mailove-deb13_*.deb
             dist/SHA256SUMS-amd64
           if-no-files-found: error
       - name: Make compiler cache readable by the runner
@@ -186,12 +186,12 @@ jobs:
       - name: Verify install and QML startup in a clean Trixie container
         run: |
           docker run --rm --shm-size=1g -v "$GITHUB_WORKSPACE/dist:/packages:ro" debian:trixie \
-            bash -euc 'apt-get update; apt-get install -y --no-install-recommends /packages/*.deb xvfb xauth dbus-x11 fonts-dejavu-core; useradd -m smoke; runuser -u smoke -- env QT_QUICK_BACKEND=software QTWEBENGINE_DISABLE_SANDBOX=1 timeout --kill-after=10s 90s dbus-run-session -- xvfb-run -a mailove --smoke-test'
+            bash -euc 'apt-get update; apt-get install -y --no-install-recommends /packages/mailove-deb13_*.deb xvfb xauth dbus-x11 fonts-dejavu-core; useradd -m smoke; runuser -u smoke -- env QT_QUICK_BACKEND=software QTWEBENGINE_DISABLE_SANDBOX=1 timeout --kill-after=10s 90s dbus-run-session -- xvfb-run -a mailove --smoke-test'
       - uses: actions/upload-artifact@v4
         with:
-          name: mailove-arm64
+          name: mailove-deb13-arm64
           path: |
-            dist/*.deb
+            dist/mailove-deb13_*.deb
             dist/SHA256SUMS-arm64
           if-no-files-found: error
       - name: Make compiler cache readable by the runner
@@ -225,7 +225,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: mailove-amd64
+          name: mailove-deb13-amd64
           path: dist
       - name: Publish GitHub release
         env:
@@ -235,11 +235,11 @@ jobs:
         run: |
           (cd dist && sha256sum --check SHA256SUMS-amd64)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.deb dist/SHA256SUMS-amd64 --clobber
+            gh release upload "$TAG" dist/mailove-deb13_*.deb dist/SHA256SUMS-amd64 --clobber
           else
-            gh release create "$TAG" dist/*.deb dist/SHA256SUMS-amd64 --verify-tag \
-              --title "Mailove $TAG (Debian 13 / Devuan 6)" \
-              --notes 'Native Debian 13 / Devuan 6 package. AMD64 is required; ARM64 is experimental and may be added independently after this release is published. Verify each package with the corresponding SHA256SUMS file.'
+            gh release create "$TAG" dist/mailove-deb13_*.deb dist/SHA256SUMS-amd64 --verify-tag \
+              --title "mailove-deb13 $TAG (Debian 13 / Devuan 6)" \
+              --notes 'Independent Mailove downstream package (mailove-deb13). Install the matching .deb with apt; it replaces the old mailove package while keeping user data. AMD64 is required; ARM64 is experimental and may be added independently. Verify each package with the corresponding SHA256SUMS file.'
           fi
 
   release-arm64:
@@ -253,7 +253,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: mailove-arm64
+          name: mailove-deb13-arm64
           path: dist
       - name: Upload optional ARM64 assets
         env:
@@ -262,4 +262,4 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           (cd dist && sha256sum --check SHA256SUMS-arm64)
-          gh release upload "$TAG" dist/*.deb dist/SHA256SUMS-arm64 --clobber
+          gh release upload "$TAG" dist/mailove-deb13_*.deb dist/SHA256SUMS-arm64 --clobber

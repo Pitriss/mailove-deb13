@@ -7,6 +7,11 @@ The fast, friendly KDE-first email client.
 
 (c) 2026 Daniel Duris, dusoft@staznosti.sk
 
+This repository is an independently maintained downstream fork of Mailove,
+focused on accessible native packages, usability and desktop integration.
+See [Downstream changes](DOWNSTREAM.md) for the upstream baseline, changes
+introduced by this fork, and the downstream maintenance policy.
+
 ## What it does
 
 Security-minded KDE-first IMAP and JMAP mail client, blazing fast.
@@ -69,7 +74,9 @@ Every email is validated using DKIM, SPF, DMARC, ARC (and COMPAUTH)
 
 ## Installation
 
-This fork builds one native `.deb` per architecture for Debian 13 (Trixie) and Devuan 6 (Excalibur). Download packages and checksums from https://github.com/Pitriss/mailove-deb13/releases. AMD64 is required; ARM64 is experimental. The original project https://github.com/nekromoff/mailove is an upstream reference only.
+This downstream builds one native `mailove-deb13` `.deb` per architecture for Debian 13 (Trixie) and Devuan 6 (Excalibur). Download packages and checksums from https://github.com/Pitriss/mailove-deb13/releases. AMD64 is required; ARM64 is experimental. The original project https://github.com/nekromoff/mailove is an upstream reference only.
+
+Starting with v3.9.1, releases use three-part downstream versions (`vX.Y.Z`). The new package name replaces `mailove` on installation; the executable and user data locations remain unchanged. Install a matching package with `sudo apt-get install ./mailove-deb13_<version>-1_<arch>.deb` (substitute the actual filename).
 
 ## Technology
 
@@ -141,9 +148,9 @@ Packages are built from the same tree and land in the project root, named with
 the version from `project()`:
 
 ```bash
-cmake --build build --target package-deb       # mailove_<version>_<arch>.deb
-cmake --build build --target package-rpm       # mailove-<version>-1.<arch>.rpm
-cmake --build build --target package-appimage  # Mailove-<version>-x86_64.AppImage
+cmake --build build --target package-deb       # mailove-deb13_<version>-1_<arch>.deb
+cmake --build build --target package-rpm       # mailove-deb13-<version>-1.<arch>.rpm
+cmake --build build --target package-appimage  # mailove-deb13-<version>-x86_64.AppImage
 cmake --build build --target packages          # all three
 ```
 

@@ -11,7 +11,24 @@
 #include <QTimer>
 #include <QUrl>
 #include <QWindow>
+#include <QStringList>
+#include <QVariantMap>
 #include <memory>
+
+// Resolve exact names and semantic alternatives in the active icon theme
+// before falling back to the toolkit's normal icon lookup. No desktop- or
+// distribution-specific theme names or installation paths are required.
+class ThemeIcons : public QObject
+{
+    Q_OBJECT
+
+public:
+    using QObject::QObject;
+    static QStringList searchPaths();
+    static QString findIconFile(const QString &theme, const QStringList &roots,
+                                const QStringList &names, int size);
+    Q_INVOKABLE QVariantMap resolve(const QStringList &names, int size) const;
+};
 
 // The desktop QQC2 style draws using QStyle, but its Kirigami plugin gets
 // colors from KColorScheme. Bridge the platform palette without modifying any

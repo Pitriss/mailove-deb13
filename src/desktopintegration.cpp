@@ -14,6 +14,7 @@
 #include <QPixmap>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QSet>
 #include <QShortcut>
 #include <QStandardPaths>
 #include <QQuickStyle>
@@ -23,6 +24,8 @@
 #include <QStringList>
 #include <QVariant>
 #include <QTextStream>
+#include <cstdio>
+#include <limits>
 
 namespace
 {
@@ -101,7 +104,223 @@ void writeColorSet(QTextStream &out, const QPalette &palette, const char *name,
         out << '\n';
     }
 }
+
+QStringList standardIconRoots()
+{
+    QStringList roots{QStringLiteral(":/icons")};
+    for (const auto &data : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation)) {
+        roots.append(QDir(data).filePath(QStringLiteral("icons")));
+        roots.append(QDir(data).filePath(QStringLiteral("pixmaps")));
+    }
+    roots.removeDuplicates();
+    return roots;
+}
+
+void addIconRoot(QStringList &roots, const QString &path)
+{
+    if (path.isEmpty())
+        return;
+    const QString clean = QDir::cleanPath(path);
+    if (QFileInfo(clean).isDir() && !roots.contains(clean))
+        roots.append(clean);
+}
+
+bool isSimpleThemeName(const QString &name)
+{
+    return !name.isEmpty() && name != QStringLiteral(".") && name != QStringLiteral("..")
+        && !name.contains(u'/') && !name.contains(u'\\');
+}
+
+QStringList listSetting(const QSettings &index, const QString &key)
+{
+    QStringList values;
+    for (const auto &part : index.value(key).toStringList()) {
+        for (const auto &value : part.split(u',', Qt::SkipEmptyParts)) {
+            if (!value.trimmed().isEmpty())
+                values.append(value.trimmed());
+        }
+    }
+    values.removeDuplicates();
+    return values;
+}
+
+// Rank files at the requested logical size using the icon-theme index. Keep
+// directory/root order for ties, preferring scalable files only when their
+// size range is as suitable as the best raster candidate.
+int iconSizeDistance(const QSettings &index, const QString &directory, int size)
+{
+    const QString key = directory + u'/';
+    const int nominal = qBound(1, index.value(key + QStringLiteral("Size"), 22).toInt(), 4096);
+    const int scale = qBound(1, index.value(key + QStringLiteral("Scale"), 1).toInt(), 16);
+    const QString type = index.value(key + QStringLiteral("Type"), QStringLiteral("Threshold")).toString();
+    int low = nominal, high = nominal;
+    if (type == QStringLiteral("Scalable")) {
+        low = qBound(1, index.value(key + QStringLiteral("MinSize"), nominal).toInt(), 4096);
+        high = qBound(low, index.value(key + QStringLiteral("MaxSize"), nominal).toInt(), 4096);
+    } else if (type != QStringLiteral("Fixed")) {
+        const int threshold = qBound(0, index.value(key + QStringLiteral("Threshold"), 2).toInt(), 4096);
+        low = qMax(1, nominal - threshold);
+        high = nominal + threshold;
+    }
+    low *= scale;
+    high *= scale;
+    return size < low ? low - size : size > high ? size - high : 0;
+}
+
+QString findThemeFile(const QString &theme, const QStringList &roots,
+                      const QStringList &names, int size, QSet<QString> &visited)
+{
+    if (!isSimpleThemeName(theme) || visited.contains(theme))
+        return {};
+    visited.insert(theme);
+
+    QStringList contentDirs;
+    QString indexPath;
+    QString section = QStringLiteral("Icon Theme/");
+    for (const auto &root : roots) {
+        const QString content = QDir(root).filePath(theme);
+        if (!QFileInfo(content).isDir())
+            continue;
+        contentDirs.append(content);
+        if (!indexPath.isEmpty())
+            continue;
+        const QString modern = QDir(content).filePath(QStringLiteral("index.theme"));
+        const QString legacy = QDir(content).filePath(QStringLiteral("theme.desktop"));
+        if (QFileInfo(modern).isFile()) {
+            indexPath = modern;
+        } else if (QFileInfo(legacy).isFile()) {
+            indexPath = legacy;
+            section = QStringLiteral("KDE Icon Theme/");
+        }
+    }
+    if (indexPath.isEmpty())
+        return {};
+    const QSettings index(indexPath, QSettings::IniFormat);
+    QStringList directories = listSetting(index, section + QStringLiteral("Directories"));
+    directories.append(listSetting(index, section + QStringLiteral("ScaledDirectories")));
+    // Some older themes declare the size groups without a complete directory
+    // list. Qt itself also reads the groups ending in /Size.
+    for (const auto &key : index.allKeys()) {
+        if (key.endsWith(QStringLiteral("/Size")))
+            directories.append(key.chopped(5));
+    }
+    directories.removeDuplicates();
+
+    // Search all equivalent names in this theme first, before walking its
+    // declared parents. A modern name in a fallback must not beat an older
+    // name supplied by the user's selected theme.
+    for (const auto &name : names) {
+        if (!isSimpleThemeName(name))
+            continue;
+        QString best;
+        int bestDistance = std::numeric_limits<int>::max();
+        for (const auto &directory : directories) {
+            const QString clean = QDir::cleanPath(directory);
+            if (QDir::isAbsolutePath(clean) || clean == QStringLiteral("..")
+                || clean.startsWith(QStringLiteral("../")))
+                continue;
+            const int distance = iconSizeDistance(index, directory, size);
+            if (distance > bestDistance)
+                continue;
+            for (const auto &content : contentDirs) {
+                const QDir iconDir(QDir(content).filePath(clean));
+                for (const auto &extension : {QStringLiteral(".svg"), QStringLiteral(".png"), QStringLiteral(".xpm")}) {
+                    const QString file = iconDir.filePath(name + extension);
+                    const QFileInfo info(file);
+                    if (!info.isFile() || !info.isReadable())
+                        continue;
+                    if (best.isEmpty() || distance < bestDistance) {
+                        best = file;
+                        bestDistance = distance;
+                    }
+                }
+            }
+        }
+        if (!best.isEmpty())
+            return best;
+    }
+    for (const auto &parent : listSetting(index, section + QStringLiteral("Inherits"))) {
+        const QString file = findThemeFile(parent, roots, names, size, visited);
+        if (!file.isEmpty())
+            return file;
+    }
+    return {};
+}
 } // namespace
+
+QStringList ThemeIcons::searchPaths()
+{
+    // Preserve the platform's order and include the normal XDG data roots.
+    QStringList roots = QIcon::themeSearchPaths();
+    addIconRoot(roots, QDir::home().filePath(QStringLiteral(".icons")));
+    for (const auto &path : standardIconRoots())
+        addIconRoot(roots, path);
+
+    // A desktop or application installed below a nonstandard prefix may
+    // advertise its bin directory in PATH but omit its share from XDG data.
+    // Discover the conventional sibling share/icons, without naming any
+    // desktop, distribution, or installation prefix. Never scan the disk.
+    const auto executablePaths = qEnvironmentVariable("PATH").split(QDir::listSeparator(), Qt::SkipEmptyParts);
+    for (const auto &path : executablePaths) {
+        if (!QDir::isAbsolutePath(path))
+            continue;
+        QDir bin(QDir::cleanPath(path));
+        if (bin.dirName() != QStringLiteral("bin") && bin.dirName() != QStringLiteral("sbin"))
+            continue;
+        if (bin.cdUp())
+            addIconRoot(roots, bin.filePath(QStringLiteral("share/icons")));
+    }
+    return roots;
+}
+
+QString ThemeIcons::findIconFile(const QString &theme, const QStringList &roots,
+                                 const QStringList &names, int size)
+{
+    QSet<QString> visited;
+    return findThemeFile(theme, roots, names, qBound(1, size, 4096), visited);
+}
+
+QVariantMap ThemeIcons::resolve(const QStringList &names, int size) const
+{
+    const QString primary = names.value(0);
+    QString name = primary;
+    QUrl source;
+    const QString theme = QIcon::themeName();
+    const QString file = findIconFile(theme, searchPaths(), names, size);
+    if (!file.isEmpty()) {
+        // For an ordinary modern icon keep the native named-icon engine,
+        // including symbolic recoloring. For an alternative or a theme found
+        // only in additional roots use the exact asset; the desktop-style
+        // engine may otherwise select the unrelated fallback theme again.
+        bool standardRoot = false;
+        for (const auto &root : standardIconRoots()) {
+            if (file.startsWith(QDir::cleanPath(root) + u'/')) {
+                standardRoot = true;
+                break;
+            }
+        }
+        if (QFileInfo(file).completeBaseName() != primary || !standardRoot) {
+            name.clear();
+            source = file.startsWith(QStringLiteral(":/"))
+                ? QUrl(QStringLiteral("qrc") + file) : QUrl::fromLocalFile(file);
+        }
+    } else {
+        // Only now allow Qt's usual fallback theme/unthemed lookup.
+        for (const auto &candidate : names) {
+            if (QIcon::hasThemeIcon(candidate)) {
+                name = candidate;
+                break;
+            }
+        }
+    }
+    if (QCoreApplication::arguments().contains(QStringLiteral("--theme-diagnostics"))) {
+        std::fprintf(stderr, "MAILOVE_ICONS theme=%s requested=%s chosen=%s asset=%s\n",
+                     qPrintable(theme), qPrintable(primary),
+                     qPrintable(name.isEmpty() ? source.toString() : name),
+                     qPrintable(file.isEmpty() ? QStringLiteral("(fallback)") : file));
+    }
+    return {{QStringLiteral("name"), name}, {QStringLiteral("source"), source}};
+}
 
 bool QtPaletteBridge::usesQt6ct(int argc, char **argv)
 {

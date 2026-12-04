@@ -1217,7 +1217,11 @@ Kirigami.ApplicationWindow {
             QQC2.ToolButton {
                 text: "Settings"
                 display: QQC2.AbstractButton.IconOnly
-                icon.name: "settings-configure"
+                readonly property var resolvedIcon: ThemeIcons.resolve(
+                    ["settings-configure", "configure", "preferences-system", "preferences-desktop"],
+                    icon.width > 0 ? icon.width : 22)
+                icon.name: resolvedIcon.name
+                icon.source: resolvedIcon.source
                 onClicked: {
                     Updates.checkNow()
                     accountSheet().open()
@@ -1228,7 +1232,11 @@ Kirigami.ApplicationWindow {
             QQC2.ToolButton {
                 text: "Activity log"
                 display: QQC2.AbstractButton.IconOnly
-                icon.name: "view-list-text"
+                readonly property var resolvedIcon: ThemeIcons.resolve(
+                    ["view-list-text", "text-x-log", "toggle_log", "document-properties", "text-x-generic"],
+                    icon.width > 0 ? icon.width : 22)
+                icon.name: resolvedIcon.name
+                icon.source: resolvedIcon.source
                 onClicked: {
                     const head = Mail.statusText.split("  ·  ")[0]
                     if ((Mail.hasAccount || Mail.accountIsLocal) && head.length > 0)
@@ -1509,6 +1517,63 @@ Kirigami.ApplicationWindow {
                 QQC2.TabBar {
                     id: tabBar
                     width: parent ? parent.width : 0
+                    // Keep the actual TabBar controls and their selection model,
+                    // but provide a connected, theme-colored tab frame.
+                    readonly property real tabHeight: Math.ceil(Math.max(
+                        Kirigami.Units.gridUnit * 2,
+                        Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing * 3))
+                    readonly property color surfaceColor: root.panelColor
+                    readonly property color stripColor: Qt.tint(surfaceColor,
+                        Qt.alpha(Kirigami.Theme.textColor, 0.04))
+                    readonly property color inactiveColor: Qt.tint(surfaceColor,
+                        Qt.alpha(Kirigami.Theme.textColor, 0.09))
+                    readonly property color edgeColor: Qt.tint(surfaceColor,
+                        Qt.alpha(Kirigami.Theme.textColor, 0.32))
+                    padding: 0
+                    topPadding: Kirigami.Units.smallSpacing
+                    spacing: 0
+                    implicitHeight: topPadding + tabHeight + bottomPadding
+
+                    // Use the real TabBar content model, without the desktop
+                    // style's native overlap or first-delegate height binding.
+                    contentItem: ListView {
+                        implicitHeight: tabBar.tabHeight
+                        implicitWidth: contentWidth
+                        model: tabBar.contentModel
+                        currentIndex: tabBar.currentIndex
+                        orientation: ListView.Horizontal
+                        spacing: 0
+                        clip: true
+                        interactive: contentWidth > width
+                        boundsBehavior: Flickable.StopAtBounds
+                        snapMode: ListView.SnapToItem
+                        highlightMoveDuration: 0
+                    }
+
+                    background: Rectangle {
+                        color: tabBar.stripColor
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: 1
+                            color: tabBar.edgeColor
+                        }
+                    }
+
+                    WheelHandler {
+                        target: null
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        onWheel: event => {
+                            const delta = event.angleDelta.y || event.pixelDelta.y
+                            if (delta === 0 || tabBar.count === 0)
+                                return
+                            tabBar.currentIndex = Math.max(0, Math.min(tabBar.count - 1,
+                                tabBar.currentIndex + (delta < 0 ? 1 : -1)))
+                            event.accepted = true
+                        }
+                    }
+
                     // Mirrors tabStack on creation as well as on change: the strip
                     // is built the moment a second tab appears, by which time the
                     // stack may already be showing it.
@@ -1536,11 +1601,52 @@ Kirigami.ApplicationWindow {
                             // The mail tab is the app itself — it has no close.
                             readonly property bool closable: index > 0
 
-                            // Breathing room at the ends: the label ran straight
-                            // into the tab edge (and into the close button)
-                            // without it.
+                            Accessible.name: tabButton.modelData.title
+                            implicitHeight: tabBar.tabHeight
+                            width: implicitWidth
                             leftPadding: Kirigami.Units.largeSpacing
                             rightPadding: Kirigami.Units.largeSpacing
+                            topPadding: tabButton.checked ? 0 : 3
+                            bottomPadding: 0
+                            hoverEnabled: true
+
+                            // The selected tab reaches the page and hides the
+                            // bottom seam; inactive tabs sit lower and keep
+                            // their bottom edge. Focus remains visible.
+                            background: Rectangle {
+                                anchors.fill: parent
+                                anchors.topMargin: tabButton.checked ? 0 : 3
+                                color: tabButton.checked ? tabBar.surfaceColor
+                                      : tabButton.hovered
+                                        ? Qt.tint(tabBar.surfaceColor,
+                                            Qt.alpha(Kirigami.Theme.highlightColor, 0.16))
+                                        : tabBar.inactiveColor
+                                border.width: 1
+                                border.color: tabButton.activeFocus
+                                              ? Kirigami.Theme.highlightColor
+                                              : tabBar.edgeColor
+
+                                Rectangle {
+                                    visible: tabButton.checked
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.leftMargin: 1
+                                    anchors.rightMargin: 1
+                                    anchors.bottom: parent.bottom
+                                    height: 1
+                                    color: tabBar.surfaceColor
+                                }
+                                Rectangle {
+                                    visible: tabButton.checked
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.leftMargin: 1
+                                    anchors.rightMargin: 1
+                                    anchors.top: parent.top
+                                    height: 2
+                                    color: Kirigami.Theme.highlightColor
+                                }
+                            }
 
                             // Every tab is always on screen: the strip never
                             // scrolls, it divides itself up. Tabs take an even
@@ -1573,6 +1679,7 @@ Kirigami.ApplicationWindow {
                                     // Live: a compose tab retitles itself Reply or
                                     // Draft, a message tab carries its subject.
                                     text: tabButton.modelData.title
+                                    font.bold: tabButton.checked
                                     elide: Text.ElideRight
                                     horizontalAlignment: Text.AlignHCenter
                                     color: Kirigami.Theme.textColor
@@ -1721,44 +1828,51 @@ Kirigami.ApplicationWindow {
                                             Layout.fillWidth: true
                                             spacing: 0
 
-                                            // Divides this account from the previous one's
-                                            // folder list — above the name, not under it.
-                                            Kirigami.Separator {
-                                                visible: accountSection.index > 0
-                                                Layout.fillWidth: true
-                                            }
+                                            // A full-width section header, not another
+                                            // folder row. Use a distinct theme-derived
+                                            // surface and a fixed-position active marker.
                                             QQC2.ItemDelegate {
                                                 Layout.fillWidth: true
-                                                implicitHeight: root.listRowHeight + 2
-                                                topPadding: 1
-                                                bottomPadding: 1
+                                                implicitHeight: root.listRowHeight + 2 * Kirigami.Units.smallSpacing
+                                                topPadding: Kirigami.Units.smallSpacing
+                                                bottomPadding: Kirigami.Units.smallSpacing
+                                                leftPadding: Kirigami.Units.largeSpacing
+                                                rightPadding: Kirigami.Units.smallSpacing
+                                                background: Rectangle {
+                                                    color: Qt.tint(root.panelColor,
+                                                        Qt.alpha(Kirigami.Theme.textColor,
+                                                            accountMouse.containsMouse ? 0.16 : 0.10))
+                                                    Rectangle {
+                                                        anchors.left: parent.left
+                                                        anchors.right: parent.right
+                                                        anchors.bottom: parent.bottom
+                                                        height: 1
+                                                        color: Qt.tint(root.panelColor,
+                                                            Qt.alpha(Kirigami.Theme.textColor, 0.28))
+                                                    }
+                                                    Rectangle {
+                                                        visible: accountSection.isCurrent
+                                                        anchors.left: parent.left
+                                                        anchors.top: parent.top
+                                                        anchors.bottom: parent.bottom
+                                                        width: Math.max(2, Math.round(Kirigami.Units.smallSpacing / 2))
+                                                        color: Kirigami.Theme.highlightColor
+                                                    }
+                                                }
                                                 contentItem: RowLayout {
                                                     spacing: Kirigami.Units.smallSpacing
                                                     Kirigami.Icon {
                                                         source: accountSection.open ? "arrow-down" : "arrow-right"
                                                         Layout.preferredWidth: Kirigami.Units.iconSizes.small
                                                         Layout.preferredHeight: Kirigami.Units.iconSizes.small
-                                                        opacity: 0.6
-                                                    }
-                                                    // Highlight-blue dot marks the active
-                                                    // account. The cue is carried by this
-                                                    // graphical accent (3:1 bar), not by
-                                                    // the text color — the theme highlight
-                                                    // blue as text is only ~2.4:1 and fails
-                                                    // AA, so the name keeps full-contrast
-                                                    // textColor (bold does the rest).
-                                                    Rectangle {
-                                                        visible: accountSection.isCurrent
-                                                        Layout.preferredWidth: Kirigami.Units.smallSpacing * 1.5
-                                                        Layout.preferredHeight: Layout.preferredWidth
-                                                        radius: width / 2
-                                                        color: Kirigami.Theme.highlightColor
+                                                        isMask: true
+                                                        color: Kirigami.Theme.textColor
                                                     }
                                                     QQC2.Label {
                                                         Layout.fillWidth: true
                                                         text: Demo.on ? Demo.text(accountSection.modelData) : accountSection.modelData
                                                         font.bold: true
-                                                            color: Kirigami.Theme.textColor
+                                                        color: Kirigami.Theme.textColor
                                                         elide: Text.ElideRight
                                                     }
                                                 }
@@ -1770,6 +1884,7 @@ Kirigami.ApplicationWindow {
                                                 MouseArea {
                                                     id: accountMouse
                                                     anchors.fill: parent
+                                                    hoverEnabled: true
                                                     drag.threshold: Kirigami.Units.gridUnit
                                                     // A lone account has nowhere to go.
                                                     drag.target: Mail.accountNames.length > 1
@@ -2082,9 +2197,11 @@ Kirigami.ApplicationWindow {
                                                             source: folderPane.folderIcon(folderDelegate.mailBox)
                                                             Layout.preferredWidth: Kirigami.Units.iconSizes.small
                                                             Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                                                            // Mask even non-symbolic icons from fixed-color themes.
+                                                            isMask: true
                                                             color: folderDelegate.highlighted
                                                                    ? Kirigami.Theme.highlightedTextColor
-                                                                   : Qt.alpha(Kirigami.Theme.textColor, 0.55)
+                                                                   : Kirigami.Theme.textColor
                                                         }
                                                         QQC2.Label {
                                                             Layout.fillWidth: true
@@ -2289,7 +2406,10 @@ Kirigami.ApplicationWindow {
                                                         source: folderDelegate.expanded ? "arrow-down" : "arrow-right"
                                                         width: Kirigami.Units.iconSizes.small
                                                         height: width
-                                                        opacity: 0.6
+                                                        isMask: true
+                                                        color: folderDelegate.highlighted
+                                                               ? Kirigami.Theme.highlightedTextColor
+                                                               : Kirigami.Theme.textColor
 
                                                         MouseArea {
                                                             anchors.fill: parent
@@ -2321,9 +2441,10 @@ Kirigami.ApplicationWindow {
                                                         source: "mail-folder-outbox"
                                                         Layout.preferredWidth: Kirigami.Units.iconSizes.small
                                                         Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                                                        isMask: true
                                                         color: outboxRow.highlighted
                                                                ? Kirigami.Theme.highlightedTextColor
-                                                               : Qt.alpha(Kirigami.Theme.textColor, 0.55)
+                                                               : Kirigami.Theme.textColor
                                                     }
                                                     QQC2.Label {
                                                         Layout.fillWidth: true
@@ -2382,7 +2503,8 @@ Kirigami.ApplicationWindow {
                                                                 source: folderPane.folderIcon(cachedFolderDelegate.modelData.mailBox)
                                                                 Layout.preferredWidth: Kirigami.Units.iconSizes.small
                                                                 Layout.preferredHeight: Kirigami.Units.iconSizes.small
-                                                                color: Qt.alpha(Kirigami.Theme.textColor, 0.55)
+                                                                isMask: true
+                                                                color: Kirigami.Theme.textColor
                                                             }
                                                             QQC2.Label {
                                                                 Layout.fillWidth: true
@@ -2478,7 +2600,8 @@ Kirigami.ApplicationWindow {
                                                                     ? "arrow-down" : "arrow-right"
                                                             width: Kirigami.Units.iconSizes.small
                                                             height: width
-                                                            opacity: 0.6
+                                                            isMask: true
+                                                            color: Kirigami.Theme.textColor
 
                                                             MouseArea {
                                                                 anchors.fill: parent
