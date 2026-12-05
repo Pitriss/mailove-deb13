@@ -34,6 +34,16 @@ application work.
 
 ## Released changes
 
+### v3.9.10 - CardDAV Accounts layout fix (development pre-release)
+
+Release: [v3.9.10](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.10).
+
+- Fix CardDAV Accounts layout: keep the account list at the same theme-scaled
+  width as the mail account list, leaving the remaining width for the scrollable
+  settings form. Show a selected draft row for a new account and focus the
+  account name without discarding existing draft input when New account is
+  clicked again.
+
 ### v3.9.9 - CardDAV accounts and signature font picker
 
 Release: [v3.9.9](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.9).

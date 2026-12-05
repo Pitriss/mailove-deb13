@@ -27,6 +27,14 @@ RowLayout {
         enabledBox.checked = a ? a.enabled : true
         httpBox.checked = a ? a.allowHttp : false
     }
+    function beginNewAccount() {
+        // The empty ID is already the draft. Do not erase typed fields when
+        // the user clicks New account again or selects its draft row.
+        if (selectedId !== "")
+            selectAccount("")
+        formScroll.contentItem.contentY = 0
+        nameField.forceActiveFocus()
+    }
     Component.onCompleted: selectAccount(CardDAV.accounts.length ? CardDAV.accounts[0].id : "")
     Connections {
         target: CardDAV
@@ -38,7 +46,13 @@ RowLayout {
     }
 
     ColumnLayout {
+        // Same non-stretching account column as Settings > Accounts.
+        // Otherwise this nested layout defaults to filling the available
+        // width while the form has a preferred width of zero.
+        Layout.fillWidth: false
+        Layout.minimumWidth: 0
         Layout.preferredWidth: Kirigami.Units.gridUnit * 11
+        Layout.maximumWidth: Kirigami.Units.gridUnit * 11
         Layout.fillHeight: true
         spacing: Kirigami.Units.smallSpacing
         QQC2.ScrollView {
@@ -48,19 +62,27 @@ RowLayout {
             ListView {
                 id: accountList
                 enabled: page.editable
-                model: Demo.on ? [] : CardDAV.accounts
+                model: Demo.on ? [] : page.selectedId === ""
+                       ? CardDAV.accounts.concat([{id: "", name: "", enabled: true}])
+                       : CardDAV.accounts
                 delegate: QQC2.ItemDelegate {
                     required property var modelData
+                    readonly property bool isDraft: modelData.id === ""
                     width: accountList.width
-                    text: modelData.name + (modelData.enabled ? "" : " (disabled)")
+                    text: isDraft ? (nameField.text.trim() || userField.text.trim() || "New account")
+                                  : modelData.name + (modelData.enabled ? "" : " (disabled)")
+                    font.italic: isDraft
                     highlighted: page.selectedId === modelData.id
-                    readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("x-office-address-book",
+                    readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon(isDraft ? "list-add" : "x-office-address-book",
                         Kirigami.Units.iconSizes.smallMedium,
                         (highlighted || down) ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
                         (highlighted || down) ? Kirigami.Theme.highlightColor : Kirigami.Theme.backgroundColor)
                     icon.name: resolvedThemeIcon.name
                     icon.source: resolvedThemeIcon.source
-                    onClicked: page.selectAccount(modelData.id)
+                    onClicked: {
+                        if (isDraft) page.beginNewAccount()
+                        else page.selectAccount(modelData.id)
+                    }
                 }
             }
         }
@@ -69,7 +91,7 @@ RowLayout {
             text: "New account"
             enabled: page.editable
             highlighted: page.selectedId === ""
-            onClicked: page.selectAccount("")
+            onClicked: page.beginNewAccount()
         }
         QQC2.Button {
             Layout.fillWidth: true
@@ -88,15 +110,20 @@ RowLayout {
     QQC2.ScrollView {
         id: formScroll
         Layout.fillWidth: true
+        Layout.minimumWidth: 0
         Layout.preferredWidth: 0
         Layout.fillHeight: true
         clip: true
         contentWidth: availableWidth
         ColumnLayout {
-            width: formScroll.availableWidth
+            x: Kirigami.Units.largeSpacing
+            width: Math.max(0, formScroll.availableWidth - 2 * Kirigami.Units.largeSpacing)
             spacing: Kirigami.Units.smallSpacing
             QQC2.Label {
-                text: "CardDAV Accounts"
+                text: Demo.on ? "CardDAV Accounts"
+                      : page.selectedId === "" ? "New CardDAV account"
+                      : "CardDAV account: " + (page.selected ? page.selected.name : "")
+                wrapMode: Text.Wrap
                 font.bold: true
                 Layout.fillWidth: true
             }
