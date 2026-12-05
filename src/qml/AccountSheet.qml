@@ -846,6 +846,7 @@ Item {
         // Settings sections
         ColumnLayout {
             id: sectionList
+            Layout.fillWidth: false
             // Never narrower than its widest entry: a fixed 8 gridUnits cut
             // off "Look and feel". implicitWidth here is the widest delegate's
             // (icon + text + padding), so the column tracks the labels rather
@@ -956,6 +957,7 @@ Item {
 
         StackLayout {
             Layout.fillWidth: true
+            Layout.preferredWidth: 0
             Layout.fillHeight: true
             currentIndex: sheet.page
 
@@ -965,6 +967,7 @@ Item {
 
         // Account list
         ColumnLayout {
+            Layout.fillWidth: false
             Layout.preferredWidth: Kirigami.Units.gridUnit * 11
             Layout.fillHeight: true
             spacing: Kirigami.Units.smallSpacing
@@ -1068,12 +1071,16 @@ Item {
         QQC2.ScrollView {
             id: detailsScroll
             Layout.fillWidth: true
+            Layout.preferredWidth: 0
             Layout.fillHeight: true
             contentWidth: availableWidth
             clip: true
 
         Kirigami.FormLayout {
-            width: detailsScroll.availableWidth
+            x: Kirigami.Units.largeSpacing
+            width: Math.max(0, detailsScroll.availableWidth - 2 * Kirigami.Units.largeSpacing)
+            // Kirigami's wide-mode grid uses the form's implicit width.
+            implicitWidth: width
 
             Kirigami.Separator {
                 Kirigami.FormData.label: sheet.editIndex === -1
@@ -1180,7 +1187,8 @@ Item {
             QQC2.Label {
                 visible: sheet.oauthAccount
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 text: "Server settings are set up automatically. When you save, "
                       + "your browser opens to log in and authorize Mailove."
                 wrapMode: Text.Wrap
@@ -1214,7 +1222,8 @@ Item {
                 visible: sheet.oauthAccount && Mail.oauthSignInUrl !== ""
                          && sheet.editIndex === Mail.currentAccount && !Demo.on
                 Kirigami.FormData.label: "Waiting for sign-in:"
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 readOnly: true
                 selectByMouse: true
                 text: Mail.oauthSignInUrl
@@ -1224,7 +1233,8 @@ Item {
                 visible: sheet.oauthAccount && sheet.editIndex >= 0
                          && sheet.editIndex !== Mail.currentAccount
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 opacity: 0.8
                 font.pointSize: Kirigami.Theme.smallFont.pointSize
@@ -1234,7 +1244,8 @@ Item {
             QQC2.Label {
                 visible: sheet.localAccount
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 opacity: 0.8
                 font.pointSize: Kirigami.Theme.smallFont.pointSize
@@ -1244,7 +1255,8 @@ Item {
             QQC2.Label {
                 visible: sheet.jmapAccount
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 opacity: 0.8
                 font.pointSize: Kirigami.Theme.smallFont.pointSize
@@ -1276,7 +1288,8 @@ Item {
                 visible: sheet.imapServerAccount
                          && /(^|\.)(gmail|googlemail)\.com$/i.test(hostField.text.trim())
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 opacity: 0.8
                 font.pointSize: Kirigami.Theme.smallFont.pointSize
@@ -1324,7 +1337,8 @@ Item {
             QQC2.Label {
                 visible: sheet.bearerAuth
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 opacity: 0.8
                 font.pointSize: Kirigami.Theme.smallFont.pointSize
@@ -1385,7 +1399,8 @@ Item {
             }
             QQC2.Label {
                 visible: sheet.imapServerAccount
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 26
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 26)
+                Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 text: Mail.tlsExceptionAvailable()
                     ? "Standard TLS validation unless a specific certificate is approved. Verify its SHA-256 fingerprint on the server. Save the account to apply or remove an exception."
@@ -1422,7 +1437,8 @@ Item {
             QQC2.Label {
                 visible: !sheet.localAccount
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 text: "HTML mail carries a plain-text version alongside. "
                       + "Disable to send plain text only."
                 wrapMode: Text.Wrap
@@ -1443,7 +1459,8 @@ Item {
             QQC2.Label {
                 visible: !Pgp.available
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 text: Pgp.unavailableReason
                 wrapMode: Text.Wrap
                 opacity: 0.8
@@ -1491,7 +1508,8 @@ Item {
             QQC2.Label {
                 visible: Pgp.available && !sheet.localAccount && text !== ""
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 text: sheet.pgpKeyHint
                 wrapMode: Text.Wrap
                 // Red and bold only when the chosen key cannot actually be
@@ -1525,11 +1543,13 @@ Item {
                 onToggled: sheet.savePrefs()
             }
             ColumnLayout {
+                Layout.fillWidth: true
                 visible: Pgp.available && !sheet.localAccount
                 Kirigami.FormData.label: ""
                 spacing: 0
                 QQC2.Label {
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                    Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     opacity: 0.8
                     font.pointSize: Kirigami.Theme.smallFont.pointSize
@@ -1537,7 +1557,8 @@ Item {
                           + "Signing works without those."
                 }
                 QQC2.Label {
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                    Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     opacity: 0.8
                     font.pointSize: Kirigami.Theme.smallFont.pointSize
@@ -1594,7 +1615,8 @@ Item {
             QQC2.Label {
                 visible: Pgp.available && sheet.pgpStatus !== ""
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 text: sheet.pgpStatus
                 wrapMode: Text.Wrap
                 font.bold: sheet.pgpStatusIsError
@@ -1707,7 +1729,10 @@ Item {
             clip: true
 
         Kirigami.FormLayout {
-            width: generalScroll.availableWidth
+            x: Kirigami.Units.largeSpacing
+            width: Math.max(0, generalScroll.availableWidth - 2 * Kirigami.Units.largeSpacing)
+            // Kirigami's wide-mode grid uses the form's implicit width.
+            implicitWidth: width
 
             Kirigami.Separator {
                 Kirigami.FormData.label: "Date format"
@@ -1726,7 +1751,8 @@ Item {
             }
             QQC2.Label {
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 text: "Used for message dates in the list and the reading pane."
                 wrapMode: Text.Wrap
                 opacity: 0.8
@@ -1750,7 +1776,8 @@ Item {
             }
             QQC2.Label {
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 text: "Checks for new email on this schedule. 0 to disable."
                 wrapMode: Text.Wrap
                 opacity: 0.8
@@ -1765,7 +1792,8 @@ Item {
             QQC2.Label {
                 id: undoDelayHelp
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 // Re-read on every Advanced save. undoSendDelaySecs() is a
                 // plain call with no change signal of its own, so without a
                 // dependency on Advanced.reloaded the text would keep showing
@@ -1806,10 +1834,12 @@ Item {
                 onToggled: sheet.setMail("spamSkipTrash", checked)
             }
             ColumnLayout {
+                Layout.fillWidth: true
                 Kirigami.FormData.label: ""
                 spacing: 0
                 QQC2.Label {
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                    Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     opacity: 0.8
                     font.pointSize: Kirigami.Theme.smallFont.pointSize
@@ -1817,7 +1847,8 @@ Item {
                           + "automatically. 0 keeps it forever."
                 }
                 QQC2.Label {
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                    Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     opacity: 0.8
                     font.pointSize: Kirigami.Theme.smallFont.pointSize
@@ -1839,7 +1870,8 @@ Item {
             }
             QQC2.Label {
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 text: "Checks whether a message really came from the sender it claims."
                 wrapMode: Text.Wrap
                 opacity: 0.8
@@ -1863,7 +1895,8 @@ Item {
             }
             QQC2.Label {
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 text: "Larger messages are not stored locally. 0 caches everything."
                 wrapMode: Text.Wrap
                 opacity: 0.8
@@ -1915,7 +1948,8 @@ Item {
             }
             QQC2.Label {
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 text: "Reclaim space that is taken by deleted messages. It takes "
                       + "several minutes on a large cache and pauses syncing "
                       + "while it runs."
@@ -1951,7 +1985,8 @@ Item {
                 Kirigami.FormData.label: ""
                 visible: Mail.journalFailedCount > 0
                 spacing: Kirigami.Units.smallSpacing
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
 
                 // Rebuilt rather than bound: the rows come from a C++ call
                 // that reads the cache, and re-running it on every repaint of
@@ -2032,7 +2067,8 @@ Item {
             }
             QQC2.Label {
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 text: "The last 5000 lines Mailove logged. You can copy them "
                       + "into a bug report."
                 wrapMode: Text.Wrap
@@ -2044,6 +2080,7 @@ Item {
             // thing being switched, and the explainer sits under it like the
             // others on this page.
             ColumnLayout {
+                Layout.fillWidth: true
                 Kirigami.FormData.label: ""
                 spacing: Kirigami.Units.smallSpacing
                 QQC2.CheckBox {
@@ -2052,7 +2089,8 @@ Item {
                     onToggled: sheet.setMail("debugLogging", checked)
                 }
                 QQC2.Label {
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                    Layout.fillWidth: true
                     text: "Adds folder, account and sync detail to the log."
                     wrapMode: Text.Wrap
                     opacity: 0.8
@@ -2071,7 +2109,10 @@ Item {
             clip: true
 
         Kirigami.FormLayout {
-            width: lookScroll.availableWidth
+            x: Kirigami.Units.largeSpacing
+            width: Math.max(0, lookScroll.availableWidth - 2 * Kirigami.Units.largeSpacing)
+            // Kirigami's wide-mode grid uses the form's implicit width.
+            implicitWidth: width
 
             QQC2.ComboBox {
                 Kirigami.FormData.label: "Layout:"
@@ -2297,7 +2338,8 @@ Item {
             }
             QQC2.Label {
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 text: "Pressing a label shortcut marks the selected messages "
                       + "with that color (press again to clear the mark). "
                       + "No label removes all labels from any marked message. "
@@ -2320,7 +2362,10 @@ Item {
 
         Kirigami.FormLayout {
             id: shortcutsForm
-            width: shortcutsScroll.availableWidth
+            x: Kirigami.Units.largeSpacing
+            width: Math.max(0, shortcutsScroll.availableWidth - 2 * Kirigami.Units.largeSpacing)
+            // Kirigami's wide-mode grid uses the form's implicit width.
+            implicitWidth: width
 
             /// Human/QKeySequence-style string for a captured key press,
             /// or "" when the pressed key cannot stand alone as a shortcut.
@@ -2431,7 +2476,8 @@ Item {
             }
             QQC2.Label {
                 Kirigami.FormData.label: ""
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
+                Layout.fillWidth: true
                 text: "Click a shortcut, then press the new key or combination "
                       + "(Esc cancels). Shortcuts act in the mail and folder "
                       + "lists. The label keys are under Look and feel."
@@ -2455,7 +2501,10 @@ Item {
             // is styled exactly like "Mail checking" or "Storage" rather than
             // being a Markdown heading inside the text.
             Kirigami.FormLayout {
-                width: aboutScroll.availableWidth
+                x: Kirigami.Units.largeSpacing
+                width: Math.max(0, aboutScroll.availableWidth - 2 * Kirigami.Units.largeSpacing)
+                // Kirigami's wide-mode grid uses the form's implicit width.
+                implicitWidth: width
 
                 Kirigami.Separator {
                     Kirigami.FormData.label: "Mailove"
@@ -2472,6 +2521,7 @@ Item {
                 QQC2.Label {
                     Kirigami.FormData.label: ""
                     Layout.fillWidth: true
+                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 22)
                     // Compiled into the binary from ABOUT.md at build time.
                     text: Mail.aboutText
                     textFormat: Text.MarkdownText
@@ -2536,7 +2586,10 @@ Item {
             }
 
             Kirigami.FormLayout {
-                width: trayScroll.availableWidth
+                x: Kirigami.Units.largeSpacing
+                width: Math.max(0, trayScroll.availableWidth - 2 * Kirigami.Units.largeSpacing)
+                // Kirigami's wide-mode grid uses the form's implicit width.
+                implicitWidth: width
 
                 Kirigami.Separator {
                     Kirigami.FormData.label: "System tray"
@@ -2559,6 +2612,14 @@ Item {
                     checked: sheet.ui ? sheet.ui.trayUnreadCount : false
                     onToggled: sheet.setUi("trayUnreadCount", checked)
                     QQC2.ToolTip.text: "Unread Inbox messages across all mail accounts"
+                    QQC2.ToolTip.visible: hovered
+                }
+                QQC2.CheckBox {
+                    text: "Larger unread count digits"
+                    enabled: sheet.ui ? sheet.ui.useSystemTray && sheet.ui.trayUnreadCount : false
+                    checked: sheet.ui ? sheet.ui.trayUnreadBadgeLargeDigits : false
+                    onToggled: sheet.setUi("trayUnreadBadgeLargeDigits", checked)
+                    QQC2.ToolTip.text: "Increase the unread count text size; the badge grows to fit."
                     QQC2.ToolTip.visible: hovered
                 }
                 RowLayout {
@@ -2598,7 +2659,8 @@ Item {
                     }
                 }
                 QQC2.Label {
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 24)
+                    Layout.fillWidth: true
                     visible: sheet.ui && sheet.ui.useSystemTray && !SystemTray.available
                     text: "No system tray is available. The window will close normally."
                     wrapMode: Text.Wrap
@@ -2638,7 +2700,8 @@ Item {
                     onToggled: sheet.setUi("notifyGrouped", checked)
                 }
                 QQC2.Label {
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 24)
+                    Layout.fillWidth: true
                     text: "Notifications use your desktop's notification service. They work without a tray icon. Existing mail at the first successful Inbox check is not announced. The desktop may keep a notification history."
                     wrapMode: Text.Wrap
                 }
@@ -2664,7 +2727,8 @@ Item {
                     onClicked: DesktopNotifications.sendTest()
                 }
                 QQC2.Label {
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 24)
+                    Layout.fillWidth: true
                     visible: DesktopNotifications.testResult.length > 0
                     text: DesktopNotifications.testResult
                     wrapMode: Text.Wrap
@@ -2681,14 +2745,18 @@ Item {
             clip: true
 
             Kirigami.FormLayout {
-                width: keepassScroll.availableWidth
+                x: Kirigami.Units.largeSpacing
+                width: Math.max(0, keepassScroll.availableWidth - 2 * Kirigami.Units.largeSpacing)
+                // Kirigami's wide-mode grid uses the form's implicit width.
+                implicitWidth: width
 
                 Kirigami.Separator {
                     Kirigami.FormData.label: "Browser integration"
                     Kirigami.FormData.isSection: true
                 }
                 QQC2.Label {
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 26
+                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 26)
+                    Layout.fillWidth: true
                     text: "Enable Browser Integration in KeePassXC and unlock the database you want to use. Mailove connects as its own client. Approve the association and group creation in KeePassXC."
                     wrapMode: Text.Wrap
                 }
@@ -2697,14 +2765,16 @@ Item {
                     text: KeePassXC.associationName || "Not paired"
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 24)
+                    Layout.fillWidth: true
                 }
                 QQC2.Label {
                     Kirigami.FormData.label: "Group:"
                     text: KeePassXC.groupName || "Created on first connection"
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 24)
+                    Layout.fillWidth: true
                 }
                 RowLayout {
                     QQC2.Button {
@@ -2726,7 +2796,8 @@ Item {
                 }
                 QQC2.Label {
                     Kirigami.FormData.label: "Status:"
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 26
+                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 26)
+                    Layout.fillWidth: true
                     text: KeePassXC.status
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
@@ -2751,7 +2822,8 @@ Item {
                 }
                 QQC2.Label {
                     Kirigami.FormData.label: "Detected services:"
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 26
+                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 26)
+                    Layout.fillWidth: true
                     text: Credentials.detected
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
@@ -2816,18 +2888,21 @@ Item {
                 }
                 QQC2.Label {
                     Kirigami.FormData.label: "Storage status:"
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 26
+                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 26)
+                    Layout.fillWidth: true
                     text: Credentials.status
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                 }
                 QQC2.Label {
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 26
+                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 26)
+                    Layout.fillWidth: true
                     text: "Migration copies Mailove's known account passwords, API tokens and saved OAuth secrets, verifies the destination, and then switches the backend. Old wallet/database copies are retained. Save KeePassXC and confirm before the backend switches; restart Mailove afterwards. No other application's entries are migrated."
                     wrapMode: Text.Wrap
                 }
                 QQC2.Label {
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 26
+                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 26)
+                    Layout.fillWidth: true
                     text: "Browser pairing is independent of the selected credential backend. If the selected backend is locked or unavailable, Mailove does not fall back to another store."
                     wrapMode: Text.Wrap
                 }

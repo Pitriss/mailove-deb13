@@ -32,6 +32,17 @@ application work.
 
 ## Unreleased
 
+- Let Settings forms use the available page width, with wrapping help and
+  status text rather than fixed maximum widths. Preserve the existing
+  section and account lists and the automatic narrow-form layout.
+  Add theme-scaled horizontal padding inside the scrollable forms.
+
+- Add a system font-family picker to the Compose toolbar. Preserve each
+  selected fragment's size, weight and italic state; resolve faces by weight
+  and slant instead of hard-coded style names. A family chosen at a caret
+  applies to upcoming typing, not to the surrounding message or GUI font.
+  The selected family is part of the rich-text message, not an embedded font.
+
 - Resolve account, folder, toolbar, menu and message-status icons from the
   active icon theme, with equivalent modern and legacy names before falling
   back. Keep readable colored artwork; correct low-contrast glyphs to the
@@ -39,6 +50,11 @@ application work.
   palettes and selected rows. Cache generated icons only for this process;
   never modify installed themes or desktop settings. Remove toolbar icon-size
   binding loops and add isolated icon-resolution/contrast regression tests.
+
+- Add an optional larger unread-count digit size in Settings > Tray & notifications.
+  It is off by default, applies immediately and persists with UI settings. The
+  badge grows to fit the larger glyph; the existing color/contrast and `99+`
+  count cap remain unchanged.
 
 - Add independent IMAP and SMTP TLS certificate exceptions for password-based
   IMAP accounts. Explicitly approve a SHA-256 leaf certificate fingerprint in

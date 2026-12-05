@@ -514,6 +514,7 @@ Item {
         ccField.text = ""
         bccField.text = ""
         subjectField.text = ""
+        docHandler.clearPendingFont()
         bodyEdit.text = Mail.newMessageBody() // "" or cursor line + signature
         attachments = []
         content.ccExpanded = false
@@ -587,6 +588,7 @@ Item {
         ccField.text = d.cc
         bccField.text = d.bcc
         subjectField.text = d.subject
+        docHandler.clearPendingFont()
         bodyEdit.text = d.body
         attachments = []
         replyInReplyTo = d.inReplyTo ? d.inReplyTo : ""
@@ -620,6 +622,7 @@ Item {
         bccField.text = ""
         subjectField.text = r.subject
         const t1 = Date.now()
+        docHandler.clearPendingFont()
         bodyEdit.text = r.body
         const t2 = Date.now()
         attachments = []
@@ -668,6 +671,7 @@ Item {
         bccField.text = ""
         subjectField.text = r.subject
         const t1 = Date.now()
+        docHandler.clearPendingFont()
         bodyEdit.text = r.body
         const t2 = Date.now()
         attachments = r.attachments ? r.attachments : []
@@ -1500,6 +1504,24 @@ Item {
                 QQC2.ToolTip.text: "Italic (Ctrl+I)"
                 QQC2.ToolTip.visible: hovered
             }
+            QQC2.ComboBox {
+                id: fontFamilyBox
+                model: docHandler.fontFamilies
+                Layout.minimumWidth: Kirigami.Units.gridUnit * 5
+                Layout.preferredWidth: Kirigami.Units.gridUnit * 10
+                activeFocusOnTab: false
+                focusPolicy: Qt.NoFocus
+                currentIndex: find(docHandler.fontFamily, Qt.MatchFixedString)
+                // A quoted message may name a font not installed locally.
+                // Show its requested family, rather than a different one.
+                displayText: docHandler.fontFamily
+                onActivated: function(index) {
+                    docHandler.fontFamily = textAt(index)
+                    bodyEdit.forceActiveFocus()
+                }
+                QQC2.ToolTip.text: "Font family"
+                QQC2.ToolTip.visible: hovered
+            }
             QQC2.SpinBox {
                 // A SpinBox is three focusable things in a trenchcoat: taking
                 // the control itself out of the chain leaves its inner editor
@@ -1845,6 +1867,22 @@ Item {
                         else
                             bodyEdit.cursorPosition = pos
                         event.accepted = true
+                    }
+                    // Existing list/link/shortcut handling has priority. Only
+                    // the first ordinary insertion after choosing a family
+                    // needs the handler's cursor; later typing remains native.
+                    if (!event.accepted && !bodyEdit.inputMethodComposing
+                            && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            if (docHandler.insertWithPendingFont(
+                                    event.modifiers & Qt.ShiftModifier ? "\u2028" : "\n"))
+                                event.accepted = true
+                        } else if (event.text.length > 0 && event.text.charCodeAt(0) >= 32
+                                   && event.text.charCodeAt(0) !== 127
+                                   && event.key !== Qt.Key_Delete) {
+                            if (docHandler.insertWithPendingFont(event.text))
+                                event.accepted = true
+                        }
                     }
                 }
             }

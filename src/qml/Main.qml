@@ -92,6 +92,12 @@ Kirigami.ApplicationWindow {
     }
     Binding {
         target: SystemTray
+        property: "largeUnreadDigits"
+        value: root.uiSettings.trayUnreadBadgeLargeDigits
+        restoreMode: Binding.RestoreNone
+    }
+    Binding {
+        target: SystemTray
         property: "unreadCount"
         value: {
             // Re-evaluate only on the existing recount/server-count and

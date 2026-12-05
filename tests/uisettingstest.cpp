@@ -74,11 +74,13 @@ int main(int argc, char **argv)
           QStringLiteral("a bool default survives the trip through INI"));
     check(!ui.value(QStringLiteral("useSystemTray")).toBool()
           && !ui.value(QStringLiteral("closeToTray")).toBool()
-          && !ui.value(QStringLiteral("trayUnreadCount")).toBool(),
-          QStringLiteral("tray, close-to-tray and unread badge are opt-in"));
+          && !ui.value(QStringLiteral("trayUnreadCount")).toBool()
+          && !ui.value(QStringLiteral("trayUnreadBadgeLargeDigits")).toBool(),
+          QStringLiteral("tray, close-to-tray, unread badge and larger digits are opt-in"));
     ui.setProperty("useSystemTray", true);
     ui.setProperty("closeToTray", true);
     ui.setProperty("trayUnreadCount", true);
+    ui.setProperty("trayUnreadBadgeLargeDigits", true);
     check(ui.value(QStringLiteral("trayUnreadBadgeColor")).toString().isEmpty(),
           QStringLiteral("unconfigured badge uses the default color"));
     ui.setProperty("trayUnreadBadgeColor", QStringLiteral("#004400"));
@@ -86,14 +88,16 @@ int main(int argc, char **argv)
         UiSettings reopened;
         check(reopened.value(QStringLiteral("useSystemTray")).toBool()
               && reopened.value(QStringLiteral("closeToTray")).toBool()
-              && reopened.value(QStringLiteral("trayUnreadCount")).toBool(),
+              && reopened.value(QStringLiteral("trayUnreadCount")).toBool()
+              && reopened.value(QStringLiteral("trayUnreadBadgeLargeDigits")).toBool(),
               QStringLiteral("all tray settings persist immediately"));
         check(reopened.value(QStringLiteral("trayUnreadBadgeColor")).toString() == QStringLiteral("#004400"),
               QStringLiteral("custom unread badge color persists immediately"));
     }
     ui.setProperty("useSystemTray", false);
     check(ui.value(QStringLiteral("closeToTray")).toBool()
-          && ui.value(QStringLiteral("trayUnreadCount")).toBool(),
+          && ui.value(QStringLiteral("trayUnreadCount")).toBool()
+          && ui.value(QStringLiteral("trayUnreadBadgeLargeDigits")).toBool(),
           QStringLiteral("disabling the tray preserves the other tray preferences"));
     check(ui.value(QStringLiteral("trayUnreadBadgeColor")).toString() == QStringLiteral("#004400"),
           QStringLiteral("disabling the tray preserves its badge color"));

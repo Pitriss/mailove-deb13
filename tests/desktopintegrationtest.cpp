@@ -407,6 +407,20 @@ Item {
           "positive unread count draws a badge on the tray icon");
     check(!TrayController::iconWithUnreadCount(base, 1000).pixmap(16, 16).isNull(),
           "large unread count renders at the smallest tray size");
+    const QImage normalDigits = TrayController::iconWithUnreadCount(base, 12)
+                                    .pixmap(64, 64).toImage();
+    const QImage largeDigits = TrayController::iconWithUnreadCount(
+        base, 12, TrayController::defaultUnreadBadgeColor(), true).pixmap(64, 64).toImage();
+    const auto whitePixelCount = [](const QImage &image) {
+        int count = 0;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x)
+                if (image.pixelColor(x, y) == QColor(Qt::white))
+                    ++count;
+        return count;
+    };
+    check(largeDigits != normalDigits && whitePixelCount(largeDigits) > whitePixelCount(normalDigits),
+          "larger unread digits render a larger glyph");
     const QColor bright(QStringLiteral("#ffff00"));
     const QColor dark(QStringLiteral("#004400"));
     const auto containsColor = [](const QImage &image, const QColor &color) {
@@ -431,6 +445,7 @@ Item {
     {
         TrayController tray{base};
         check(!tray.enabled() && !tray.active(), "tray is disabled by default");
+        check(!tray.largeUnreadDigits(), "larger unread digits are opt-in");
         check(!tray.showUnreadCount() && tray.unreadCount() == 0, "unread badge is opt-in");
         tray.setShowUnreadCount(true);
         tray.setUnreadCount(12);
@@ -438,6 +453,14 @@ Item {
         check(tray.unreadBadgeColor() == QStringLiteral("#b91c1c"), "badge defaults to the original red");
         int changes = 0;
         QObject::connect(&tray, &TrayController::unreadBadgeColorChanged, &tray, [&changes] { ++changes; });
+        int largeDigitChanges = 0;
+        QObject::connect(&tray, &TrayController::largeUnreadDigitsChanged,
+                         &tray, [&largeDigitChanges] { ++largeDigitChanges; });
+        tray.setLargeUnreadDigits(true);
+        check(tray.largeUnreadDigits() && largeDigitChanges == 1,
+              "larger unread digits can be enabled and notify the UI");
+        tray.setLargeUnreadDigits(true);
+        check(largeDigitChanges == 1, "unchanged large digit setting does not notify twice");
         tray.setUnreadBadgeColor(QStringLiteral("#80ffff00"));
         check(tray.unreadBadgeColor() == QStringLiteral("#ffff00") && changes == 1,
               "custom badge color is normalized to opaque RGB and notifies the UI");

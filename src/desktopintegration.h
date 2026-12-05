@@ -105,6 +105,7 @@ class TrayController : public QObject
     Q_PROPERTY(bool available READ available NOTIFY availableChanged)
     Q_PROPERTY(bool active READ active NOTIFY activeChanged)
     Q_PROPERTY(bool showUnreadCount READ showUnreadCount WRITE setShowUnreadCount NOTIFY showUnreadCountChanged)
+    Q_PROPERTY(bool largeUnreadDigits READ largeUnreadDigits WRITE setLargeUnreadDigits NOTIFY largeUnreadDigitsChanged)
     Q_PROPERTY(int unreadCount READ unreadCount WRITE setUnreadCount NOTIFY unreadCountChanged)
     Q_PROPERTY(QString unreadBadgeColor READ unreadBadgeColor WRITE setUnreadBadgeColor NOTIFY unreadBadgeColorChanged)
 
@@ -116,8 +117,10 @@ public:
     bool active() const { return m_active; }
     void setEnabled(bool enabled);
     bool showUnreadCount() const { return m_showUnreadCount; }
+    bool largeUnreadDigits() const { return m_largeUnreadDigits; }
     int unreadCount() const { return m_unreadCount; }
     void setShowUnreadCount(bool enabled);
+    void setLargeUnreadDigits(bool enabled);
     void setUnreadCount(int count);
     QString unreadBadgeColor() const { return m_unreadBadgeColor.name(); }
     void setUnreadBadgeColor(const QString &color);
@@ -125,7 +128,8 @@ public:
     static QColor defaultUnreadBadgeColor() { return QColor(0xb9, 0x1c, 0x1c); }
     static QColor badgeTextColor(const QColor &background);
     static QIcon iconWithUnreadCount(const QIcon &base, int count,
-                                     const QColor &background = defaultUnreadBadgeColor());
+                                     const QColor &background = defaultUnreadBadgeColor(),
+                                     bool largeDigits = false);
     Q_INVOKABLE bool quitting() const { return m_quitting; }
     Q_INVOKABLE void quitApplication();
 
@@ -134,6 +138,7 @@ Q_SIGNALS:
     void availableChanged();
     void activeChanged();
     void showUnreadCountChanged();
+    void largeUnreadDigitsChanged();
     void unreadCountChanged();
     void unreadBadgeColorChanged();
     void toggleRequested();
@@ -151,6 +156,7 @@ private:
     bool m_active = false;
     bool m_quitting = false;
     bool m_showUnreadCount = false;
+    bool m_largeUnreadDigits = false;
     int m_unreadCount = 0;
     QColor m_unreadBadgeColor = defaultUnreadBadgeColor();
 };

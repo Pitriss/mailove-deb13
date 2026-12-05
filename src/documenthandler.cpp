@@ -8,6 +8,7 @@
 #include <QBuffer>
 #include <QClipboard>
 #include <QFile>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QImage>
 #include <QMimeData>
@@ -465,6 +466,7 @@ void DocumentHandler::setDocument(QQuickTextDocument *document)
 {
     if (m_document == document)
         return;
+    m_pendingTypingFormat = QTextCharFormat();
     m_document = document;
     Q_EMIT documentChanged();
     Q_EMIT formatChanged();
@@ -484,14 +486,43 @@ QTextCursor DocumentHandler::textCursor() const
     return cursor;
 }
 
+QTextCharFormat DocumentHandler::currentFormat() const
+{
+    QTextCharFormat format = textCursor().charFormat();
+    format.merge(m_pendingTypingFormat);
+    return format;
+}
+
+QTextCharFormat DocumentHandler::takePendingFormat(QTextCharFormat format)
+{
+    format.merge(m_pendingTypingFormat);
+    m_pendingTypingFormat = QTextCharFormat();
+    return format;
+}
+
+void DocumentHandler::clearPendingFont()
+{
+    if (!m_pendingTypingFormat.hasProperty(QTextFormat::FontFamilies))
+        return;
+    m_pendingTypingFormat = QTextCharFormat();
+    Q_EMIT formatChanged();
+}
+
 void DocumentHandler::mergeFormat(const QTextCharFormat &format)
 {
     QTextCursor cursor = textCursor();
     if (cursor.isNull())
         return;
-    if (!cursor.hasSelection())
-        cursor.select(QTextCursor::WordUnderCursor);
-    cursor.mergeCharFormat(format);
+    if (!cursor.hasSelection()
+        && m_pendingTypingFormat.hasProperty(QTextFormat::FontFamilies)) {
+        // A family chosen for upcoming text also takes subsequent size and
+        // bold/italic changes, without editing the surrounding word.
+        m_pendingTypingFormat.merge(format);
+    } else {
+        if (!cursor.hasSelection())
+            cursor.select(QTextCursor::WordUnderCursor);
+        cursor.mergeCharFormat(format);
+    }
     Q_EMIT formatChanged();
 }
 
@@ -499,6 +530,7 @@ void DocumentHandler::setCursorPosition(int position)
 {
     if (m_cursorPosition == position)
         return;
+    m_pendingTypingFormat = QTextCharFormat();
     m_cursorPosition = position;
     // A caret that moved away from an ended link may be back inside one;
     // the next key is the editor's again.
@@ -515,7 +547,10 @@ void DocumentHandler::setSelectionStart(int position)
     if (m_selectionStart == position)
         return;
     m_selectionStart = position;
+    if (m_selectionStart != m_selectionEnd)
+        m_pendingTypingFormat = QTextCharFormat();
     Q_EMIT selectionStartChanged();
+    Q_EMIT formatChanged();
 }
 
 void DocumentHandler::setSelectionEnd(int position)
@@ -523,36 +558,101 @@ void DocumentHandler::setSelectionEnd(int position)
     if (m_selectionEnd == position)
         return;
     m_selectionEnd = position;
+    if (m_selectionStart != m_selectionEnd)
+        m_pendingTypingFormat = QTextCharFormat();
     Q_EMIT selectionEndChanged();
+    Q_EMIT formatChanged();
 }
 
 bool DocumentHandler::bold() const
 {
-    return textCursor().charFormat().fontWeight() >= QFont::Bold;
+    return currentFormat().fontWeight() >= QFont::Bold;
 }
 
 void DocumentHandler::setBold(bool bold)
 {
     QTextCharFormat format;
+    // Named faces (e.g. "Book") must not override a weight change.
+    format.setFontStyleName(QString());
     format.setFontWeight(bold ? QFont::Bold : QFont::Normal);
     mergeFormat(format);
 }
 
 bool DocumentHandler::italic() const
 {
-    return textCursor().charFormat().fontItalic();
+    return currentFormat().fontItalic();
 }
 
 void DocumentHandler::setItalic(bool italic)
 {
     QTextCharFormat format;
+    format.setFontStyleName(QString());
     format.setFontItalic(italic);
     mergeFormat(format);
 }
 
+QStringList DocumentHandler::fontFamilies() const
+{
+    QStringList families = QFontDatabase::families();
+    families.removeDuplicates();
+    families.sort(Qt::CaseInsensitive);
+    return families;
+}
+
+QString DocumentHandler::fontFamily() const
+{
+    const QString family = currentFormat().font().family();
+    return family.isEmpty() ? QGuiApplication::font().family() : family;
+}
+
+void DocumentHandler::setFontFamily(const QString &family)
+{
+    if (family.isEmpty() || !QFontDatabase::hasFamily(family))
+        return;
+    QTextCursor cursor = textCursor();
+    if (cursor.isNull())
+        return;
+
+    QTextCharFormat format;
+    format.setFontFamilies(QStringList{family});
+    // Keep each fragment's weight, slant, size and other formatting. A face
+    // name belongs to its old family: Qt selects the new face from the actual
+    // weight and slant (e.g. DejaVu Sans Book for normal weight). Never ask
+    // the font database for a hard-coded "Normal" or "Regular" face.
+    format.setFontStyleName(QString());
+    if (cursor.hasSelection()) {
+        m_pendingTypingFormat = QTextCharFormat();
+        cursor.mergeCharFormat(format);
+    } else {
+        m_pendingTypingFormat.merge(format);
+    }
+    Q_EMIT formatChanged();
+}
+
+bool DocumentHandler::insertWithPendingFont(const QString &text)
+{
+    if (text.isEmpty() || !m_pendingTypingFormat.hasProperty(QTextFormat::FontFamilies))
+        return false;
+    QTextCursor cursor = textCursor();
+    if (cursor.isNull() || cursor.hasSelection())
+        return false;
+    const QTextCharFormat format = takePendingFormat(cursor.charFormat());
+    cursor.beginEditBlock();
+    if (text == QLatin1String("\n"))
+        cursor.insertBlock(cursor.blockFormat(), format);
+    else
+        cursor.insertText(text, format);
+    cursor.endEditBlock();
+    // After the first insertion, the native editor inherits the new face
+    // from the preceding character. Existing rich text is not rewritten.
+    Q_EMIT caretMoveRequested(cursor.position());
+    Q_EMIT formatChanged();
+    return true;
+}
+
 int DocumentHandler::fontSize() const
 {
-    const int size = int(textCursor().charFormat().font().pointSizeF());
+    const int size = int(currentFormat().font().pointSizeF());
     return size > 0 ? size : 11;
 }
 
@@ -723,7 +823,7 @@ bool DocumentHandler::autoLinkBeforeCursor(const QString &typed)
     range.mergeCharFormat(linkFormat(QTextCharFormat(), hrefForTyped(word)));
     // What was typed goes in unlinked, in the format the caret had before —
     // the same bold or size, just not the anchor.
-    const QTextCharFormat plain = unlinkedFormat(cursor.charFormat());
+    const QTextCharFormat plain = takePendingFormat(unlinkedFormat(cursor.charFormat()));
     if (typed == QLatin1String("\n"))
         cursor.insertBlock(cursor.blockFormat(), plain);
     else
@@ -875,7 +975,7 @@ bool DocumentHandler::insertAfterEndedLink(const QString &text)
     QTextCursor cursor = textCursor();
     if (cursor.isNull() || cursor.hasSelection() || cursor.position() != m_linkEndPosition)
         return false;
-    const QTextCharFormat plain = unlinkedFormat(cursor.charFormat());
+    const QTextCharFormat plain = takePendingFormat(unlinkedFormat(cursor.charFormat()));
     cursor.beginEditBlock();
     if (text == QLatin1String("\n"))
         cursor.insertBlock(cursor.blockFormat(), plain);
@@ -1119,6 +1219,8 @@ bool DocumentHandler::pastePlainText()
     const QString text = clipboard->text();
     if (text.isEmpty())
         return false;
+    if (insertWithPendingFont(text))
+        return true;
     QTextCursor cursor = textCursor();
     if (cursor.isNull())
         return false;

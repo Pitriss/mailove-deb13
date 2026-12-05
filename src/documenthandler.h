@@ -5,7 +5,9 @@
 
 #include <QObject>
 #include <QQuickTextDocument>
+#include <QStringList>
 #include <QTemporaryDir>
+#include <QTextCharFormat>
 #include <QTextCursor>
 #include <QTextListFormat>
 #include <QUrl>
@@ -25,6 +27,8 @@ class DocumentHandler : public QObject
     Q_PROPERTY(int selectionEnd READ selectionEnd WRITE setSelectionEnd NOTIFY selectionEndChanged)
     Q_PROPERTY(bool bold READ bold WRITE setBold NOTIFY formatChanged)
     Q_PROPERTY(bool italic READ italic WRITE setItalic NOTIFY formatChanged)
+    Q_PROPERTY(QStringList fontFamilies READ fontFamilies CONSTANT)
+    Q_PROPERTY(QString fontFamily READ fontFamily WRITE setFontFamily NOTIFY formatChanged)
     Q_PROPERTY(int fontSize READ fontSize WRITE setFontSize NOTIFY formatChanged)
     Q_PROPERTY(bool inLink READ inLink NOTIFY formatChanged)
     Q_PROPERTY(bool linkEnded READ linkEnded NOTIFY linkEndedChanged)
@@ -55,9 +59,16 @@ public:
     void setBold(bool bold);
     bool italic() const;
     void setItalic(bool italic);
+    QStringList fontFamilies() const;
+    QString fontFamily() const;
+    void setFontFamily(const QString &family);
     int fontSize() const;
     void setFontSize(int size);
 
+    // Without a selection, the font choice applies to the next typed text,
+    // not to the existing word under the caret or the document's default font.
+    Q_INVOKABLE bool insertWithPendingFont(const QString &text);
+    Q_INVOKABLE void clearPendingFont();
     Q_INVOKABLE void toggleBulletList();
     Q_INVOKABLE void toggleOrderedList();
 
@@ -227,6 +238,8 @@ Q_SIGNALS:
 
 private:
     QTextCursor textCursor() const;
+    QTextCharFormat currentFormat() const;
+    QTextCharFormat takePendingFormat(QTextCharFormat format);
     bool atBlockStart(const QTextCursor &cursor) const;
     void mergeFormat(const QTextCharFormat &format);
     void toggleList(int listStyle);
@@ -268,6 +281,8 @@ private:
     /// paste — a composer that never sees one leaves nothing behind.
     std::unique_ptr<QTemporaryDir> m_imageDir;
     int m_imageCount = 0;
+    // Kept only until the first insertion or an explicit caret/selection move.
+    QTextCharFormat m_pendingTypingFormat;
     int m_cursorPosition = -1;
     /// Where endLink() left the caret; -1 when no link has just been ended.
     int m_linkEndPosition = -1;

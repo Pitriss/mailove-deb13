@@ -43,6 +43,7 @@ const QList<Knob> &knobs()
         {QLatin1StringView("useSystemTray"), false},
         {QLatin1StringView("closeToTray"), false},
         {QLatin1StringView("trayUnreadCount"), false},
+        {QLatin1StringView("trayUnreadBadgeLargeDigits"), false},
         {QLatin1StringView("trayUnreadBadgeColor"), QString()}, // empty = original red
         {QLatin1StringView("notifyNewMail"), false},
         {QLatin1StringView("notifyAccount"), false},

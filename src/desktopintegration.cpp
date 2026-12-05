@@ -925,6 +925,16 @@ void TrayController::setShowUnreadCount(bool enabled)
     Q_EMIT showUnreadCountChanged();
 }
 
+void TrayController::setLargeUnreadDigits(bool enabled)
+{
+    if (m_largeUnreadDigits == enabled)
+        return;
+    m_largeUnreadDigits = enabled;
+    if (m_showUnreadCount)
+        updateIcon();
+    Q_EMIT largeUnreadDigitsChanged();
+}
+
 void TrayController::setUnreadCount(int count)
 {
     count = qMax(0, count);
@@ -968,7 +978,7 @@ QColor TrayController::badgeTextColor(const QColor &background)
 }
 
 QIcon TrayController::iconWithUnreadCount(const QIcon &base, int count,
-                                         const QColor &background)
+                                         const QColor &background, bool largeDigits)
 {
     if (base.isNull() || count <= 0)
         return base;
@@ -987,10 +997,11 @@ QIcon TrayController::iconWithUnreadCount(const QIcon &base, int count,
         base.paint(&painter, QRect(0, 0, size, size));
         QFont font = QApplication::font();
         font.setBold(true);
-        font.setPixelSize(qMax(7, qRound(size * 0.46)));
+        font.setPixelSize(qMax(7, qRound(size * (largeDigits ? 0.56 : 0.46))));
         painter.setFont(font);
         const QFontMetrics metrics(font);
-        const int height = qMin(size, qMax(qRound(size * 0.56), metrics.height() + 2));
+        const int height = qMin(size, qMax(qRound(size * (largeDigits ? 0.68 : 0.56)),
+                                           metrics.height() + 2));
         const int width = qMin(size, qMax(height, metrics.horizontalAdvance(text) + qMax(3, size / 8)));
         const QRectF badge(size - width + 0.5, size - height + 0.5, width - 1.0, height - 1.0);
         painter.setPen(QPen(foreground, qMax(1.0, size / 32.0)));
@@ -1007,7 +1018,7 @@ QIcon TrayController::iconWithUnreadCount(const QIcon &base, int count,
 void TrayController::updateIcon()
 {
     m_icon.setIcon(iconWithUnreadCount(m_baseIcon, m_showUnreadCount ? m_unreadCount : 0,
-                                       m_unreadBadgeColor));
+                                       m_unreadBadgeColor, m_largeUnreadDigits));
     m_icon.setToolTip(m_showUnreadCount
         ? tr("Mailove - %n unread in Inbox", nullptr, m_unreadCount)
         : QStringLiteral("Mailove"));
