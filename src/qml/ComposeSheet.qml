@@ -687,7 +687,7 @@ Item {
                     + "ms body=" + r.body.length + " chars")
     }
 
-    // Recipient field with autocompletion from previously used addresses.
+    // Recipient field with autocompletion from CardDAV and previously used addresses.
     // Suggestions match the address token under the cursor; Up/Down pick,
     // Enter/Tab or a click insert, Esc dismisses.
     component AddressField: QQC2.TextField {
@@ -702,9 +702,22 @@ Item {
                 return
             }
             const token = text.substring(0, cursorPosition).split(",").pop().trim()
-            let list = token.length > 0 ? Mail.recipientSuggestions(token) : []
+            let list = []
+            const seen = new Set()
             const present = text.toLowerCase()
-            list = list.filter(a => !present.includes(a.toLowerCase()))
+            function add(address, label) {
+                const key = address.toLowerCase()
+                if (seen.has(key) || present.includes(key)) return
+                seen.add(key)
+                list.push({address: address, label: label})
+            }
+            if (token.length > 0) {
+                const contacts = Demo.on ? [] : CardDAV.suggestions(token)
+                for (const contact of contacts)
+                    add(contact.address, contact.label)
+                for (const address of Mail.recipientSuggestions(token))
+                    add(address, address)
+            }
             suggestions = list
             if (list.length > 0) {
                 suggestionList.currentIndex = 0
@@ -717,7 +730,7 @@ Item {
         function acceptSuggestion() {
             if (!suggestionPopup.visible || suggestionList.currentIndex < 0)
                 return false
-            const addr = suggestions[suggestionList.currentIndex]
+            const addr = suggestions[suggestionList.currentIndex].address
             suppressCompletion = true
             const head = text.substring(0, cursorPosition)
             const tail = text.substring(cursorPosition)
@@ -730,6 +743,16 @@ Item {
             return true
         }
 
+        Connections {
+            target: CardDAV
+            function onChanged() {
+                if (suggestionPopup.visible) addrField.refreshSuggestions()
+            }
+        }
+        Connections {
+            target: Demo
+            function onChanged() { suggestionPopup.close(); addrField.suggestions = [] }
+        }
         onTextChanged: refreshSuggestions()
         onActiveFocusChanged: {
             if (!activeFocus)
@@ -778,10 +801,10 @@ Item {
                 clip: true
                 model: addrField.suggestions
                 delegate: QQC2.ItemDelegate {
-                    required property string modelData
+                    required property var modelData
                     required property int index
                     width: suggestionList.width
-                    text: modelData
+                    text: modelData.label
                     highlighted: suggestionList.currentIndex === index
                     onHoveredChanged: {
                         if (hovered)

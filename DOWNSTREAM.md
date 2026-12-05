@@ -32,6 +32,35 @@ application work.
 
 ## Unreleased
 
+## Released changes
+
+### v3.9.9 - CardDAV accounts and signature font picker
+
+Release: [v3.9.9](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.9).
+
+- Add independent read-only CardDAV Accounts immediately below Accounts in
+  Settings, with multiple enabled/disabled logins, direct address book URLs,
+  same-origin well-known/principal/home discovery, and automatic or manual
+  synchronization. Use the existing system wallet/KeePassXC credential backend
+  (including backend migration), never store passwords in the settings or
+  contact cache, and keep normal TLS validation. Explicit opt-in is required
+  for unencrypted HTTP. Only PROPFIND and REPORT are issued; no server-side
+  contact mutations. Keep names and email addresses in a per-account atomic
+  private local cache; retain the last complete snapshot when a sync fails.
+  Merge CardDAV name/address suggestions into To, Cc and Bcc alongside the
+  existing recipient history. This first implementation uses full vCard
+  3.0/4.0 reports rather than incremental sync tokens; provider-specific OAuth,
+  cross-origin discovery and contact editing are not implemented. Baikal is
+  the first intended live interoperability test, not yet a verified server.
+
+- Provide the same font-family picker in the account signature editor, using
+  the shared document handler and face mapping. Keep rich-text autosave and
+  clear pending font choices when loading an account or importing HTML.
+
+### v3.9.8 - Settings layout, Compose font picker and unread badge
+
+Release: [v3.9.8](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.8).
+
 - Let Settings forms use the available page width, with wrapping help and
   status text rather than fixed maximum widths. Preserve the existing
   section and account lists and the automatic narrow-form layout.
@@ -43,6 +72,15 @@ application work.
   applies to upcoming typing, not to the surrounding message or GUI font.
   The selected family is part of the rich-text message, not an embedded font.
 
+- Add an optional larger unread-count digit size in Settings > Tray & notifications.
+  It is off by default, applies immediately and persists with UI settings. The
+  badge grows to fit the larger glyph; the existing color/contrast and `99+`
+  count cap remain unchanged.
+
+### v3.9.7 - Theme icons and scoped TLS certificate exceptions
+
+Release: [v3.9.7](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.7).
+
 - Resolve account, folder, toolbar, menu and message-status icons from the
   active icon theme, with equivalent modern and legacy names before falling
   back. Keep readable colored artwork; correct low-contrast glyphs to the
@@ -51,11 +89,6 @@ application work.
   never modify installed themes or desktop settings. Remove toolbar icon-size
   binding loops and add isolated icon-resolution/contrast regression tests.
 
-- Add an optional larger unread-count digit size in Settings > Tray & notifications.
-  It is off by default, applies immediately and persists with UI settings. The
-  badge grows to fit the larger glyph; the existing color/contrast and `99+`
-  count cap remain unchanged.
-
 - Add independent IMAP and SMTP TLS certificate exceptions for password-based
   IMAP accounts. Explicitly approve a SHA-256 leaf certificate fingerprint in
   Settings, scoped to the saved account login, protocol, host, port and TLS mode.
@@ -63,14 +96,13 @@ application work.
   a non-allowlisted TLS error. Standard CA/hostname validation remains active.
   Apply the exception to interactive, sync, IDLE, body-pool and inactive-account
   connections. Report SMTP connection failures instead of leaving sends pending.
+
 - Debian 13 / Devuan 6 uses a guarded KIO 6.13.0 private-data compatibility
   adapter because the public API lacks certificate accessors. Verify the loaded
   library version and perform a local ABI sanity check; other builds stay strict.
   No desktop certificate-store changes, no plaintext fallback, no global ignore.
   Add libkf6kio-dev to the build image and test exception scoping and policy.
   Live IMAP/SMTP verification is pending.
-
-## Released changes
 
 ### v3.9.6 - KeePassXC credential backend and migration
 

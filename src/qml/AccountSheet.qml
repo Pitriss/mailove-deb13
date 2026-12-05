@@ -43,7 +43,8 @@ Item {
     property var ui
 
     /// 0 = Accounts, 1 = General, 2 = Look and feel, 3 = Shortcuts,
-    /// 4 = About, 5 = Advanced, 6 = System tray, 7 = KeePassXC.
+    /// 4 = About, 5 = Advanced, 6 = System tray, 7 = KeePassXC,
+    /// 8 = CardDAV Accounts.
     property int page: 0
     // Leaving the Accounts page commits what was typed on it, the same as
     // leaving a field does.
@@ -412,6 +413,7 @@ Item {
         // already-working account signs in. A brand-new account has no such
         // history and starts on the answer that is right far more often.
         jmapAuthBox.currentIndex = (d.bearerAuth ?? (editIndex < 0)) ? 0 : 1
+        signatureDocHandler.clearPendingFont()
         signatureEdit.text = d.signature ?? ""
         htmlMailBox.checked = d.htmlMail ?? true
         pgpKeyFp = d.pgpKeyFp ?? ""
@@ -784,6 +786,7 @@ Item {
     DocumentHandler {
         id: signatureDocHandler
         document: signatureEdit.textDocument
+        onCaretMoveRequested: position => signatureEdit.cursorPosition = position
         cursorPosition: signatureEdit.cursorPosition
         selectionStart: signatureEdit.selectionStart
         selectionEnd: signatureEdit.selectionEnd
@@ -802,8 +805,10 @@ Item {
         nameFilters: ["HTML files (*.html *.htm)", "All files (*)"]
         onAccepted: {
             const html = Mail.loadHtmlFile(selectedFile)
-            if (html.length > 0)
+            if (html.length > 0) {
+                signatureDocHandler.clearPendingFont()
                 signatureEdit.text = html
+            }
         }
     }
 
@@ -866,6 +871,17 @@ Item {
                 icon.source: resolvedThemeIcon.source
                 highlighted: sheet.page === 0
                 onClicked: sheet.page = 0
+            }
+            QQC2.ItemDelegate {
+                Layout.fillWidth: true
+                text: "CardDAV Accounts"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("x-office-address-book",
+                    Kirigami.Units.iconSizes.smallMedium, (highlighted || down) ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                    (highlighted || down) ? Kirigami.Theme.highlightColor : Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
+                highlighted: sheet.page === 8
+                onClicked: sheet.page = 8
             }
             QQC2.ItemDelegate {
                 Layout.fillWidth: true
@@ -1662,6 +1678,23 @@ Item {
                         checked: signatureDocHandler.italic
                         onClicked: signatureDocHandler.italic = checked
                     }
+                    QQC2.ComboBox {
+                        id: signatureFontFamilyBox
+                        model: signatureDocHandler.fontFamilies
+                        Layout.minimumWidth: Kirigami.Units.gridUnit * 5
+                        Layout.preferredWidth: Kirigami.Units.gridUnit * 10
+                        activeFocusOnTab: false
+                        focusPolicy: Qt.NoFocus
+                        currentIndex: find(signatureDocHandler.fontFamily, Qt.MatchFixedString)
+                        // Imported HTML may specify a font not installed locally.
+                        displayText: signatureDocHandler.fontFamily
+                        onActivated: function(index) {
+                            signatureDocHandler.fontFamily = textAt(index)
+                            signatureEdit.forceActiveFocus()
+                        }
+                        QQC2.ToolTip.text: "Font family"
+                        QQC2.ToolTip.visible: hovered
+                    }
                     QQC2.SpinBox {
                         from: 6
                         to: 48
@@ -1705,6 +1738,33 @@ Item {
                         // unsaved under an "All saved" footer. A pause in the
                         // edits is the commit instead.
                         onTextChanged: if (!sheet.loading) signatureSaveTimer.restart()
+
+                        // Same caret-only family change as in Compose: the
+                        // first insertion consumes the pending format, then
+                        // the editor inherits the new face from the text.
+                        Keys.onPressed: event => {
+                            if (event.accepted || signatureEdit.inputMethodComposing)
+                                return
+                            if ((event.modifiers & Qt.ControlModifier)
+                                    && (event.modifiers & Qt.ShiftModifier)
+                                    && event.key === Qt.Key_V) {
+                                signatureDocHandler.pastePlainText()
+                                event.accepted = true
+                                return
+                            }
+                            if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+                                return
+                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                if (signatureDocHandler.insertWithPendingFont(
+                                        event.modifiers & Qt.ShiftModifier ? "\u2028" : "\n"))
+                                    event.accepted = true
+                            } else if (event.text.length > 0 && event.text.charCodeAt(0) >= 32
+                                       && event.text.charCodeAt(0) !== 127
+                                       && event.key !== Qt.Key_Delete) {
+                                if (signatureDocHandler.insertWithPendingFont(event.text))
+                                    event.accepted = true
+                            }
+                        }
                     }
                 }
                 QQC2.Label {
@@ -2897,7 +2957,7 @@ Item {
                 QQC2.Label {
                     Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 26)
                     Layout.fillWidth: true
-                    text: "Migration copies Mailove's known account passwords, API tokens and saved OAuth secrets, verifies the destination, and then switches the backend. Old wallet/database copies are retained. Save KeePassXC and confirm before the backend switches; restart Mailove afterwards. No other application's entries are migrated."
+                    text: "Migration copies Mailove's known mail and CardDAV account passwords, API tokens and saved OAuth secrets, verifies the destination, and then switches the backend. Old wallet/database copies are retained. Save KeePassXC and confirm before the backend switches; restart Mailove afterwards. No other application's entries are migrated."
                     wrapMode: Text.Wrap
                 }
                 QQC2.Label {
@@ -2908,6 +2968,9 @@ Item {
                 }
             }
         }
+
+        // --- Page 8: CardDAV Accounts ---
+        CardDavAccountsPage {}
 
         } // StackLayout
         } // content RowLayout
@@ -3017,7 +3080,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             spacing: 0
-            visible: sheet.page !== 4 && sheet.page !== 5 && sheet.page !== 7
+            visible: sheet.page !== 4 && sheet.page !== 5 && sheet.page !== 7 && sheet.page !== 8
 
             // What the form still needs. The other two things the footer used
             // to say live in the button now — a small grey line beside a Save

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-set(MAILOVE_BUILD_VERSION "3.9.8" CACHE STRING "Downstream version (release tag without v)")
+set(MAILOVE_BUILD_VERSION "3.9.9" CACHE STRING "Downstream version (release tag without v)")
 set(_mailove_version_component "(0|[1-9][0-9]?[0-9]?[0-9]?)")
 if(NOT MAILOVE_BUILD_VERSION MATCHES "^${_mailove_version_component}\\.${_mailove_version_component}\\.${_mailove_version_component}$")
     message(FATAL_ERROR "MAILOVE_BUILD_VERSION must be X.Y.Z (no fourth version component)")
@@ -86,6 +86,12 @@ qt_add_executable(mailove
     src/keepassxcbrowser.h
     src/credentialstore.cpp
     src/credentialstore.h
+    src/carddavprotocol.cpp
+    src/carddavprotocol.h
+    src/carddavsync.cpp
+    src/carddavsync.h
+    src/carddavaccounts.cpp
+    src/carddavaccounts.h
     src/tlsexceptions.cpp
     src/tlsexceptions.h
     src/ksslerroruidata_6_13_p.h
@@ -168,6 +174,7 @@ set_target_properties(mailove PROPERTIES
 
 set_source_files_properties(src/qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS Main.qml)
 set_source_files_properties(src/qml/AccountSheet.qml PROPERTIES QT_RESOURCE_ALIAS AccountSheet.qml)
+set_source_files_properties(src/qml/CardDavAccountsPage.qml PROPERTIES QT_RESOURCE_ALIAS CardDavAccountsPage.qml)
 set_source_files_properties(src/qml/AdvancedSheet.qml PROPERTIES QT_RESOURCE_ALIAS AdvancedSheet.qml)
 set_source_files_properties(src/qml/LogSheet.qml PROPERTIES QT_RESOURCE_ALIAS LogSheet.qml)
 set_source_files_properties(src/qml/MessageViewer.qml PROPERTIES QT_RESOURCE_ALIAS MessageViewer.qml)
@@ -200,6 +207,7 @@ qt_add_qml_module(mailove
     QML_FILES
         src/qml/Main.qml
         src/qml/AccountSheet.qml
+        src/qml/CardDavAccountsPage.qml
         src/qml/AdvancedSheet.qml
         src/qml/LogSheet.qml
         src/qml/KeyManagerSheet.qml
@@ -706,7 +714,14 @@ target_compile_definitions(jmapbackendtest PRIVATE
     JMAP_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 target_link_libraries(jmapbackendtest PRIVATE Qt6::Core Qt6::Network KPim6::Mime)
 
-set(_mailove_tests attachmenttest viewertest cssegresstest sanitizertest updatechecktest dkimtest dkimchecktool rawfidelitytest
+# CardDAV protocol and real HTTP exchanges against a loopback-only fake server.
+qt_add_executable(carddavtest tests/carddavtest.cpp
+    src/carddavprotocol.cpp src/carddavprotocol.h
+    src/carddavsync.cpp src/carddavsync.h)
+target_include_directories(carddavtest PRIVATE src)
+target_link_libraries(carddavtest PRIVATE Qt6::Core Qt6::Network)
+
+set(_mailove_tests carddavtest attachmenttest viewertest cssegresstest sanitizertest updatechecktest dkimtest dkimchecktool rawfidelitytest
                  fidelitytool pgpmimetest securewipetest spamtool storetest migrationtest
                  journaltest outboxtest diagnosticslogtest settingsbackuptest uisettingstest
                  jmapsessiontest jmaprequesttest jmapbackendtest)

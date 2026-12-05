@@ -3,6 +3,7 @@
 #include "keepassxcbrowser.h"
 #include "accountstore.h"
 #include "advancedconfig.h"
+#include "carddavprotocol.h"
 
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
@@ -320,6 +321,16 @@ QStringList CredentialStore::accountSnapshot() const
             result << s.value(key).toString();
     }
     s.endArray();
+    const int davCount = s.beginReadArray(QStringLiteral("carddavAccounts"));
+    result << QString::number(davCount);
+    for (int i = 0; i < davCount; ++i) {
+        s.setArrayIndex(i);
+        for (const auto &key : {QStringLiteral("id"), QStringLiteral("secretId"),
+                                QStringLiteral("url"), QStringLiteral("user"),
+                                QStringLiteral("allowHttp"), QStringLiteral("enabled")})
+            result << s.value(key).toString();
+    }
+    s.endArray();
     result << s.value(QStringLiteral("account/secret")).toString();
     return result;
 }
@@ -354,6 +365,13 @@ bool CredentialStore::collectMigration()
             }
             m_inline.insert(custom, value);
         }
+    }
+    s.endArray();
+    const int davCount = s.beginReadArray(QStringLiteral("carddavAccounts"));
+    for (int i = 0; i < davCount; ++i) {
+        s.setArrayIndex(i);
+        const QString id = s.value(QStringLiteral("secretId")).toString();
+        if (!id.isEmpty()) m_keys << CardDavProtocol::credentialKey(id);
     }
     s.endArray();
     m_legacyPlain = QString::fromUtf8(QByteArray::fromBase64(s.value(QStringLiteral("account/secret")).toByteArray()));

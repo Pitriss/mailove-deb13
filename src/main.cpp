@@ -23,6 +23,7 @@
 #include <QtGlobal>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #include "credentialstore.h"
+#include "carddavaccounts.h"
 
 #include "advancedconfig.h"
 #include "demomode.h"
@@ -503,6 +504,7 @@ int main(int argc, char *argv[])
     // before the first read of that file can see it.
     KeepassxcBrowser keepassxc;
     CredentialStore credentials(&keepassxc);
+    CardDavAccounts carddav;
     AdvancedConfig::setSecretSink([&credentials](const QString &walletKey, const QString &value) {
         return credentials.storeChecked(walletKey, value);
     });
@@ -556,6 +558,7 @@ int main(int argc, char *argv[])
     QQmlApplicationEngine engine;
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "KeePassXC", &keepassxc);
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "Credentials", &credentials);
+    qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "CardDAV", &carddav);
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "SystemTray", &tray);
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "DesktopNotifications", &notifications);
     qmlRegisterSingletonInstance("Mailove.Core", 1, 0, "ImportFolderPicker", &importFolderPicker);
