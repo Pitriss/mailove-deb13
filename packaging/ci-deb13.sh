@@ -36,7 +36,7 @@ fi
 
 # Unit/regression tests are standalone upstream executables, not CTest tests.
 # Do not run network/live diagnostic tools (fidelitytool, spamtool, etc.).
-tests=(carddavtest attachmenttest sanitizertest updatechecktest dkimtest rawfidelitytest
+tests=(localspamtest carddavtest attachmenttest sanitizertest updatechecktest dkimtest rawfidelitytest
        pgpmimetest securewipetest storetest bodywritertest migrationtest journaltest
        outboxtest diagnosticslogtest settingsbackuptest uisettingstest desktopintegrationtest nativechrometest newmailnotificationtest
        jmapsessiontest jmaprequesttest jmapbackendtest accountstoretest tlsexceptionstest

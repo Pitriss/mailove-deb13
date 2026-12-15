@@ -245,7 +245,7 @@ public:
     /// Replaces a row's spam verdict with one scored from the full message.
     /// Refuses to touch a row the user has settled (state 3): a re-score must
     /// never undo "not spam".
-    void setSpamVerdict(qint64 uid, int score, int state, const QString &detail);
+    void setSpamVerdict(qint64 uid, int score, int state, const QString &detail, bool external = false);
     /// The stored verdict state of a row, or 0 when it is not listed.
     int spamStateOf(qint64 uid) const;
     /// Unmarks every loaded row from \a address and records the user's answer

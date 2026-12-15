@@ -34,6 +34,96 @@ application work.
 
 ## Released changes
 
+### v3.10.0 - Local spam filtering
+
+Release: [v3.10.0](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.10.0).
+
+- Add opt-in per-account external spam filtering in Settings, with optional
+  local SpamAssassin/sa-learn and Bogofilter backends. Choose an existing spam
+  folder, set engine-specific aggressiveness with a slider, enable automatic
+  Inbox filing, and inspect independent training counts. The built-in scorer
+  and global spam retention do not decide for an externally filtered account;
+  optional per-account retention only moves old spam to Trash. Missing engines,
+  process failures, unavailable bodies and uncertain results do not auto-file.
+  New arrival deltas are scanned asynchronously, including background polls;
+  first-time folder history is not automatically moved. Manual spam/non-spam
+  menu commands and manual moves into/out of the configured junk folder train
+  all enabled engines, not their own predictions. Keep per-account/engine private
+  settings and training state under XDG_DATA_HOME/mailove/antispam. No shell,
+  mandatory package dependencies, daemon or system configuration changes.
+  Initial training is explicitly requested and bounded to 500 complete cached
+  messages; detached-attachment stubs are skipped, and scans cap messages at
+  10 MiB. Add standalone fake-engine regression coverage to Debian CI.
+
+- Allow multiple installed external engines to run for one account, each with
+  an independent sensitivity slider. Keep unavailable supported engines visible
+  but disabled. Preserve legacy single-engine configuration and all existing
+  training databases. The default combination is any positive verdict, with
+  optional unanimous agreement; any missing/failed engine or earlier manual
+  rescue blocks auto-filing.
+  Add Find spam to the message context menu for selected mail, including older
+  messages; it uses the configured auto-move policy without training. Show each
+  enabled engine's actual last scan score beside sender authentication, with a
+  threshold/verdict tooltip and explicit unscanned/error states. Cache scores
+  by account and full-message fingerprint, not by sender-controlled Message-ID;
+  scores survive moves when the content is unchanged. Clear old scan results
+  when the engine selection, thresholds or combination rule changes. Extend
+  fake-engine and store regression tests for independent scores, partial errors,
+  consensus and account isolation.
+
+- Preserve three distinct per-account combination policies: Any, a configurable
+  Quorum (minimum positive verdicts among the enabled engines), and All. Clamp
+  quorum to the number of selected engines and migrate the old boolean policy
+  without changing its meaning. Failures and earlier manual rescues still
+  prevent automatic moves, regardless of quorum. Add Find spam in folder to
+  the sidebar folder context menu, with progress, summary and cancellation.
+  The scan snapshots all synchronized message identities in that account's
+  folder, including rows outside the visible page, fetches missing complete
+  bodies when connected, and uses the same no-training, journalled auto-move
+  policy as Find spam for selected messages. Mail whose headers have never
+  been synchronized is not included; wait for normal header synchronization
+  to complete before scanning the whole server folder. Account/session changes,
+  mailbox invalidation and cancellation prevent outstanding automatic decisions.
+  Already journalled moves are retained. Extend regression coverage for quorum,
+  old-policy migration and uncapped, account-scoped folder snapshots.
+
+- Add Find spam in unread messages alongside the full-folder scan. Snapshot
+  only synchronized unread message identities, regardless of the visible page;
+  recheck the read flag before fetching/classifying and accepting asynchronous
+  results. Messages read during the scan cannot receive a later automated move
+  from that scan. Newly unread messages outside the initial snapshot require a
+  new scan. Keep the same combination, training, progress and cancellation
+  policy as the full-folder scan, with separate unread-scan status text.
+  Extend store tests for mixed read flags, hidden rows, account isolation and
+  read-flag changes during scanning.
+
+
+- Show a themed search icon on the exact account/folder being manually scanned
+  (including selected-message scans); restore its normal icon on completion or
+  cancellation. Keep a copyable, account-scoped last manual scan report for the
+  running application, with individual engine verdict totals, actual score
+  ranges, cutoffs, missing bodies, skipped messages and positive results that
+  could not be moved. Use the live selectable-folder list for the active
+  account's destination check. Normalize empty remote IDs consistently in the
+  scan snapshot and its revalidation. A completely new Bogofilter directory
+  without a wordlist or training ledger returns Unsure rather than vetoing an
+  otherwise successful Any scan; a missing trained database or process error
+  still blocks moves. Expose training requirements without changing scores,
+  automatic move policy or the existing local-only SpamAssassin operation.
+  Add optional real-engine smoke checks using synthetic messages and temporary
+  account databases, as well as deterministic cold-start regression coverage.
+
+- Add independent, opt-in debug logging for each external-filtered mail
+  account. Toggle it immediately from Spam filtering without resetting or
+  cancelling classification or learning. Store UTC JSON lines in a private
+  per-account debug.log, rotating to debug.log.1 at 1 MiB; retain existing
+  logs when disabled. Record individual scores, cutoffs, votes, timings,
+  learning results, skipped classifications, queued moves and server reply
+  categories. Never include subjects, addresses, bodies, raw engine output,
+  server error text or remote IDs; use hashed mailbox names and local UIDs
+  for correlation. Logging failure does not alter a classifier verdict or a
+  move. Add opt-in, account isolation, rotation and redaction regression tests.
+
 ### v3.9.10 - CardDAV Accounts layout fix (development pre-release)
 
 Release: [v3.9.10](https://github.com/Pitriss/mailove-deb13/releases/tag/v3.9.10).

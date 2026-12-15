@@ -10,6 +10,8 @@
 
 #include <QDateTime>
 #include <QHash>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QDir>
 #include <QLoggingCategory>
 #include <QElapsedTimer>
@@ -186,6 +188,12 @@ bool MailStore::open()
     // busy timeout this connection would fail its writes outright the moment
     // one of them held the lock, instead of waiting the few ms it takes.
     q.exec(QStringLiteral("PRAGMA busy_timeout=%1").arg(AdvancedConfig::i("db/busyTimeoutMs")));
+
+    // Scores are cache metadata, not a training database. Key by the exact
+    // message content (with normalized line endings), never a sender claim.
+    q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS local_spam_results ("
+                          " account TEXT NOT NULL, fingerprint TEXT NOT NULL,"
+                          " results TEXT NOT NULL, PRIMARY KEY(account, fingerprint))"));
 
     // Gates every one-time migration below, so create it before the first one.
     q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS meta_flags (flag TEXT PRIMARY KEY)"));
@@ -1823,17 +1831,137 @@ void MailStore::storeHeadersOn(QSqlDatabase &db, const QString &scopedFolder,
 void MailStore::setSpamVerdict(const QString &folder, qint64 uid, int score, int state,
                                const QString &detail)
 {
-    if (!m_db.isOpen())
-        return;
+    setSpamVerdictIn(m_accountKey, folder, uid, score, state, detail);
+}
+
+void MailStore::setSpamVerdictIn(const QString &account, const QString &folder, qint64 uid,
+                                 int score, int state, const QString &detail)
+{
+    if (!m_db.isOpen()) return;
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("UPDATE messages SET spam_score = ?, spam_state = ?,"
                              " spam_detail = ? WHERE folder = ? AND uid = ?"));
     q.addBindValue(score);
     q.addBindValue(state);
     q.addBindValue(detail);
-    q.addBindValue(scoped(folder));
+    q.addBindValue(scopedIn(account, folder));
     q.addBindValue(uid);
     q.exec();
+}
+
+bool MailStore::localSpamCandidate(const QString &account, const QString &folder, qint64 uid,
+                                   const QString &remoteId, bool allowUserCleared, bool unreadOnly)
+{
+    if (!m_db.isOpen() || account.isEmpty() || remoteId.isEmpty() || uid <= 0) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT spam_state FROM messages WHERE folder = ? AND uid = ?"
+        " AND IFNULL(NULLIF(remote_id, ''), CAST(uid AS TEXT)) = ? AND soft_deleted = 0"
+        " AND (? = 0 OR seen = 0)"));
+    q.addBindValue(scopedIn(account, folder));
+    q.addBindValue(uid);
+    q.addBindValue(remoteId);
+    q.addBindValue(unreadOnly ? 1 : 0);
+    return q.exec() && q.next() && (allowUserCleared || q.value(0).toInt() != MessageListModel::SpamUserCleared);
+}
+
+QList<MessageListModel::Header> MailStore::localSpamFolderCandidates(const QString &account,
+                                                                    const QString &folder, bool unreadOnly,
+                                                                    bool *ok)
+{
+    if (ok) *ok = false;
+    if (!m_db.isOpen() || account.isEmpty() || folder.isEmpty()) return {};
+    SlowGuard guard("localSpamFolderCandidates");
+    QSqlQuery q(m_db);
+    q.setForwardOnly(true);
+    QString sql = QStringLiteral("SELECT uid, IFNULL(NULLIF(remote_id, ''), CAST(uid AS TEXT))"
+                                 " FROM messages WHERE folder = ? AND soft_deleted = 0 AND uid > 0");
+    if (unreadOnly) sql += QStringLiteral(" AND seen = 0");
+    q.prepare(sql + QStringLiteral(" ORDER BY uid"));
+    q.addBindValue(scopedIn(account, folder));
+    if (!q.exec()) return {};
+    QList<MessageListModel::Header> rows;
+    while (q.next()) {
+        MessageListModel::Header h;
+        h.uid = q.value(0).toLongLong();
+        h.remoteId = q.value(1).toString();
+        rows.append(h);
+    }
+    if (q.lastError().isValid()) return {};
+    if (ok) *ok = true;
+    return rows;
+}
+
+void MailStore::resetLocalSpamVerdicts(const QString &account)
+{
+    if (!m_db.isOpen() || account.isEmpty()) return;
+    const QString lo = account + QChar(0x1f);
+    const QString hi = account + QChar(0x20);
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE messages SET spam_score = 0, spam_state = 0, spam_detail = ''"
+                             " WHERE folder >= ? AND folder < ? AND spam_state < ?"));
+    q.addBindValue(lo);
+    q.addBindValue(hi);
+    q.addBindValue(MessageListModel::SpamUserCleared);
+    q.exec();
+}
+
+void MailStore::storeLocalSpamResults(const QString &account, const QByteArray &fingerprint,
+                                     const QVariantMap &results)
+{
+    if (!m_db.isOpen() || account.isEmpty() || fingerprint.isEmpty() || results.isEmpty()) return;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT OR REPLACE INTO local_spam_results(account,fingerprint,results) VALUES (?,?,?)"));
+    q.addBindValue(account);
+    q.addBindValue(QString::fromLatin1(fingerprint));
+    q.addBindValue(QString::fromUtf8(QJsonDocument::fromVariant(results).toJson(QJsonDocument::Compact)));
+    q.exec();
+}
+
+QVariantMap MailStore::localSpamResults(const QString &account, const QByteArray &fingerprint)
+{
+    if (!m_db.isOpen() || account.isEmpty() || fingerprint.isEmpty()) return {};
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT results FROM local_spam_results WHERE account=? AND fingerprint=?"));
+    q.addBindValue(account);
+    q.addBindValue(QString::fromLatin1(fingerprint));
+    if (!q.exec() || !q.next()) return {};
+    return QJsonDocument::fromJson(q.value(0).toByteArray()).object().toVariantMap();
+}
+
+void MailStore::clearLocalSpamResults(const QString &account)
+{
+    if (!m_db.isOpen() || account.isEmpty()) return;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("DELETE FROM local_spam_results WHERE account=?"));
+    q.addBindValue(account);
+    q.exec();
+}
+
+QList<qint64> MailStore::completeTrainingUids(const QString &account, const QString &folder, int limit)
+{
+    QList<qint64> result;
+    if (!m_db.isOpen()) return result;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT m.uid FROM messages m JOIN bodies b ON b.folder=m.folder AND b.uid=m.uid"
+        " WHERE m.folder=? AND m.soft_deleted=0 AND length(b.raw) BETWEEN 1 AND 10485760"
+        " AND NOT EXISTS (SELECT 1 FROM message_parts p WHERE p.folder=m.folder AND p.uid=m.uid)"
+        " ORDER BY m.date DESC,m.uid DESC LIMIT ?"));
+    q.addBindValue(scopedIn(account, folder));
+    q.addBindValue(limit);
+    if (q.exec()) while (q.next()) result.append(q.value(0).toLongLong());
+    return result;
+}
+
+QByteArray MailStore::completeTrainingBody(const QString &account, const QString &folder, qint64 uid)
+{
+    if (!m_db.isOpen()) return {};
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT b.raw FROM bodies b JOIN messages m ON m.folder=b.folder AND m.uid=b.uid"
+        " WHERE b.folder=? AND b.uid=? AND m.soft_deleted=0 AND length(b.raw) BETWEEN 1 AND 10485760"
+        " AND NOT EXISTS (SELECT 1 FROM message_parts p WHERE p.folder=b.folder AND p.uid=b.uid)"));
+    q.addBindValue(scopedIn(account, folder));
+    q.addBindValue(uid);
+    return q.exec() && q.next() ? q.value(0).toByteArray() : QByteArray();
 }
 
 QList<MailStore::RawRow> MailStore::rawsMissingRecipientsOn(QSqlDatabase &db,

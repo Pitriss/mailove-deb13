@@ -12,6 +12,33 @@ MessageContext::MessageContext(MailClient *client)
     : QObject(client)
     , m_client(client)
 {
+    connect(client, &MailClient::localSpamChanged, this, &MessageContext::localSpamScoresChanged);
+    connect(this, &MessageContext::messageChanged, this, &MessageContext::localSpamScoresChanged);
+}
+
+QVariantList MessageContext::localSpamScores() const
+{
+    QVariantList rows;
+    if (!m_client || !m_hasMessage || m_localSpamAccount.isEmpty()) return rows;
+    const auto c = LocalSpam::config(m_localSpamAccount);
+    if (!c.enabled) return rows;
+    const auto results = m_client->m_store.localSpamResults(m_localSpamAccount, m_localSpamFingerprint);
+    for (const QString &engine : c.engines) {
+        auto item = results.value(engine).toMap();
+        const bool installed = LocalSpam::available(engine);
+        item.insert("name", LocalSpam::engineName(engine));
+        if (!item.contains("verdict")) {
+            item.insert("verdict", installed ? "unscanned" : "error");
+            item.insert("detail", installed ? tr("Not scanned yet. Use Find spam on this message.")
+                                            : tr("Filter is not installed"));
+            item.insert("threshold", LocalSpam::threshold(c, engine));
+        } else if (!installed) {
+            item["detail"] = item.value("detail").toString() + "\n" + tr("Filter is no longer installed");
+        }
+        item.insert("precision", engine == "bogofilter" ? 4 : 2);
+        rows.append(item);
+    }
+    return rows;
 }
 
 MessageContext::~MessageContext()
@@ -180,6 +207,8 @@ void MessageContext::clear()
     m_reactBlocked.clear();
     Q_EMIT reactionsChanged();
     m_raw.clear();
+    m_localSpamAccount.clear();
+    m_localSpamFingerprint.clear();
     m_uid = -1;
     m_folder.clear();
     m_senderAddress.clear();

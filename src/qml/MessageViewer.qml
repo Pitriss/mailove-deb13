@@ -868,6 +868,7 @@ ColumnLayout {
             // the setting, so a verdict left over from before the switch was
             // flipped can never stay on screen.
             visible: cryptoLabel.text.length > 0 || importKeyButton.visible
+                     || spamScores.count > 0
                      || (Mail.authVerification
                          && (dkimLabel.text.length > 0 || arcLabel.text.length > 0
                              || serverAuthLabel.text.length > 0))
@@ -1215,6 +1216,32 @@ ColumnLayout {
                     // Per-method blocks: the explainer sentence with its
                     // answer, the raw evidence for that method beneath it.
                     text: viewer.context ? viewer.authLegend(viewer.context.authInfo) : ""
+                }
+            }
+            // Individual native engine scales, independent of the sender-auth
+            // switch. No synthetic numeric score when a scan was unavailable.
+            Repeater {
+                id: spamScores
+                model: viewer.context && !Demo.on ? viewer.context.localSpamScores : []
+                delegate: QQC2.Label {
+                    required property var modelData
+                    Layout.alignment: Qt.AlignBaseline
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    font.bold: modelData.verdict === "spam"
+                    color: modelData.verdict === "spam" ? Kirigami.Theme.negativeTextColor
+                         : modelData.verdict === "ham" ? Kirigami.Theme.positiveTextColor
+                         : Kirigami.Theme.textColor
+                    text: modelData.name + ": " + (modelData.score !== undefined
+                        ? Number(modelData.score).toFixed(modelData.precision)
+                        : modelData.verdict === "error" ? "error"
+                        : modelData.verdict === "unsure" ? "unsure" : "not scanned")
+                    HoverHandler { id: spamScoreHover }
+                    HoverToolTip {
+                        hover: spamScoreHover
+                        text: (modelData.score !== undefined ? "Last scan: " : "") + modelData.detail + "\nSpam cutoff: "
+                            + Number(modelData.threshold).toFixed(modelData.precision)
+                            + "\nVerdict: " + modelData.verdict
+                    }
                 }
             }
         }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-set(MAILOVE_BUILD_VERSION "3.9.10" CACHE STRING "Downstream version (release tag without v)")
+set(MAILOVE_BUILD_VERSION "3.10.0" CACHE STRING "Downstream version (release tag without v)")
 set(_mailove_version_component "(0|[1-9][0-9]?[0-9]?[0-9]?)")
 if(NOT MAILOVE_BUILD_VERSION MATCHES "^${_mailove_version_component}\\.${_mailove_version_component}\\.${_mailove_version_component}$")
     message(FATAL_ERROR "MAILOVE_BUILD_VERSION must be X.Y.Z (no fourth version component)")
@@ -92,6 +92,8 @@ qt_add_executable(mailove
     src/carddavsync.h
     src/carddavaccounts.cpp
     src/carddavaccounts.h
+    src/localspam.cpp
+    src/localspam.h
     src/tlsexceptions.cpp
     src/tlsexceptions.h
     src/ksslerroruidata_6_13_p.h
@@ -175,6 +177,7 @@ set_target_properties(mailove PROPERTIES
 set_source_files_properties(src/qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS Main.qml)
 set_source_files_properties(src/qml/AccountSheet.qml PROPERTIES QT_RESOURCE_ALIAS AccountSheet.qml)
 set_source_files_properties(src/qml/CardDavAccountsPage.qml PROPERTIES QT_RESOURCE_ALIAS CardDavAccountsPage.qml)
+set_source_files_properties(src/qml/LocalSpamPage.qml PROPERTIES QT_RESOURCE_ALIAS LocalSpamPage.qml)
 set_source_files_properties(src/qml/AdvancedSheet.qml PROPERTIES QT_RESOURCE_ALIAS AdvancedSheet.qml)
 set_source_files_properties(src/qml/LogSheet.qml PROPERTIES QT_RESOURCE_ALIAS LogSheet.qml)
 set_source_files_properties(src/qml/MessageViewer.qml PROPERTIES QT_RESOURCE_ALIAS MessageViewer.qml)
@@ -208,6 +211,7 @@ qt_add_qml_module(mailove
         src/qml/Main.qml
         src/qml/AccountSheet.qml
         src/qml/CardDavAccountsPage.qml
+        src/qml/LocalSpamPage.qml
         src/qml/AdvancedSheet.qml
         src/qml/LogSheet.qml
         src/qml/KeyManagerSheet.qml
@@ -721,7 +725,11 @@ qt_add_executable(carddavtest tests/carddavtest.cpp
 target_include_directories(carddavtest PRIVATE src)
 target_link_libraries(carddavtest PRIVATE Qt6::Core Qt6::Network)
 
-set(_mailove_tests carddavtest attachmenttest viewertest cssegresstest sanitizertest updatechecktest dkimtest dkimchecktool rawfidelitytest
+qt_add_executable(localspamtest tests/localspamtest.cpp src/localspam.cpp src/localspam.h)
+target_include_directories(localspamtest PRIVATE src)
+target_link_libraries(localspamtest PRIVATE Qt6::Core)
+
+set(_mailove_tests localspamtest carddavtest attachmenttest viewertest cssegresstest sanitizertest updatechecktest dkimtest dkimchecktool rawfidelitytest
                  fidelitytool pgpmimetest securewipetest spamtool storetest migrationtest
                  journaltest outboxtest diagnosticslogtest settingsbackuptest uisettingstest
                  jmapsessiontest jmaprequesttest jmapbackendtest)

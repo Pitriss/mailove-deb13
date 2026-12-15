@@ -865,6 +865,8 @@ Kirigami.ApplicationWindow {
         // Not "count": QQC2.Menu already has a FINAL property of that name
         // (its item count), and shadowing it fails the whole component load.
         readonly property int rowCount: rows ? rows.length : 0
+        property bool canFindSpam: false
+        onAboutToShow: canFindSpam = Mail.canFindLocalSpam()
 
         // One entry that flips, not two of which one is always a no-op. The
         // row the menu was opened on decides — with several selected that is
@@ -902,21 +904,34 @@ Kirigami.ApplicationWindow {
             }
         }
         QQC2.MenuSeparator {}
-        // Goes through the list's own handlers rather than calling Mail
-        // directly, so the menu and the keyboard shortcuts cannot drift apart —
-        // and so Delete still asks first when the folder is the trash.
         QQC2.MenuItem {
-            readonly property bool spam: messageMenu.rowCount > 0
-                                         && (Mail.viewingJunk
-                                             || Mail.messageModel.spamAt(messageMenu.rows[0]))
-            text: (spam ? "Not spam" : "Mark as spam")
-                  + root.keyHint(uiSettings.shortcutJunk)
-            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon(spam ? "mail-mark-notjunk" : "mail-mark-junk",
-                Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor,
-                Kirigami.Theme.backgroundColor)
+            text: "Find spam"
+            enabled: messageMenu.rowCount > 0 && messageMenu.canFindSpam
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-find",
+                Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor, Kirigami.Theme.backgroundColor)
             icon.name: resolvedThemeIcon.name
             icon.source: resolvedThemeIcon.source
-            onTriggered: spam ? messageList.requestNotSpam() : messageList.requestJunk()
+            onTriggered: Mail.findLocalSpam(messageMenu.rows)
+        }
+        // Both explicit training directions must remain available, even when
+        // the current verdict already agrees with the user's decision.
+        QQC2.MenuItem {
+            text: "Mark as spam"
+            enabled: messageMenu.rowCount > 0 && !Mail.accountIsLocal
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("mail-mark-junk",
+                Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor, Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
+            onTriggered: messageList.requestJunk()
+        }
+        QQC2.MenuItem {
+            text: "Not spam"
+            enabled: messageMenu.rowCount > 0 && !Mail.accountIsLocal
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("mail-mark-notjunk",
+                Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor, Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
+            onTriggered: messageList.requestNotSpam()
         }
         QQC2.MenuSeparator {}
         // Same gate as Forward as attachment below, and for the same reason:
@@ -982,9 +997,17 @@ Kirigami.ApplicationWindow {
         // Same reason: folderHasUnread() is a plain invokable, and the count it
         // answers from is refreshed by a background recount.
         property bool hasUnread: false
+        property string spamAccount: ""
+        property bool canFindSpam: false
+        property bool spamScanRunning: false
+        function refreshSpamActions() {
+            canFindSpam = Mail.canFindLocalSpamInFolder(spamAccount, mailBox)
+            spamScanRunning = Mail.localSpamFolderScanning(spamAccount, mailBox)
+        }
         function refreshRenameBlocked() {
             renameBlocked = Mail.folderRenameBlockedReason(mailBox)
             hasUnread = Mail.folderHasUnread(mailBox)
+            refreshSpamActions()
         }
         onAboutToShow: refreshRenameBlocked()
 
@@ -998,9 +1021,12 @@ Kirigami.ApplicationWindow {
             target: Mail
             enabled: folderMenu.opened
             function onConnectedChanged() { folderMenu.refreshRenameBlocked() }
+            function onCachedFoldersChanged() { folderMenu.refreshSpamActions() }
+            function onLocalSpamChanged() { folderMenu.refreshSpamActions() }
+            function onAccountsChanged() { folderMenu.refreshSpamActions() }
         }
 
-        // First, and the only entry that acts on the mail rather than on the
+        // First, an entry that acts on the mail rather than on the
         // folder itself — it is what a right-click on a folder with a pill is
         // usually after. Recomputed on open for the same reason renameBlocked
         // is: folderHasUnread() has no change signal of its own.
@@ -1013,6 +1039,33 @@ Kirigami.ApplicationWindow {
             icon.source: resolvedThemeIcon.source
             enabled: folderMenu.hasUnread
             onTriggered: Mail.markFolderRead(folderMenu.mailBox)
+        }
+        QQC2.MenuItem {
+            text: folderMenu.spamScanRunning ? "Cancel spam scan" : "Find spam in folder"
+            enabled: folderMenu.spamScanRunning || folderMenu.canFindSpam
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon(folderMenu.spamScanRunning ? "process-stop" : "edit-find",
+                Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor, Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
+            QQC2.ToolTip.visible: hovered && !folderMenu.spamScanRunning
+            QQC2.ToolTip.text: "Check all synchronized messages, not just displayed rows. Missing bodies are fetched when connected. Wait for header synchronization to finish to cover the entire server folder."
+            onTriggered: {
+                if (folderMenu.spamScanRunning)
+                    Mail.cancelLocalSpamFolderScan(folderMenu.spamAccount, folderMenu.mailBox)
+                else
+                    Mail.findLocalSpamInFolder(folderMenu.spamAccount, folderMenu.mailBox, false)
+            }
+        }
+        QQC2.MenuItem {
+            text: "Find spam in unread messages"
+            enabled: folderMenu.canFindSpam && !folderMenu.spamScanRunning
+            readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("edit-find",
+                Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor, Kirigami.Theme.backgroundColor)
+            icon.name: resolvedThemeIcon.name
+            icon.source: resolvedThemeIcon.source
+            QQC2.ToolTip.visible: hovered
+            QQC2.ToolTip.text: "Check only synchronized unread messages in this folder, including rows outside the visible page. Messages read during the scan are skipped."
+            onTriggered: Mail.findLocalSpamInFolder(folderMenu.spamAccount, folderMenu.mailBox, true)
         }
         QQC2.MenuSeparator {}
         QQC2.MenuItem {
@@ -1896,10 +1949,23 @@ Kirigami.ApplicationWindow {
                             }
 
                             property Item folderListView: null
+                            property int spamScanRevision: 0
+                            Connections {
+                                target: Mail
+                                function onLocalSpamChanged() { folderPane.spamScanRevision++ }
+                                function onAccountsChanged() { folderPane.spamScanRevision++ }
+                            }
 
                             // Special-role folder icons, matched on the folder's own name
                             // (Trash, INBOX/Spam, Junk E-mail, Deleted Items, …).
-                            function folderIcon(mailBox) {
+                            function folderIcon(mailBox, accountIndex) {
+                                // The invokable itself is not a reactive property. Read the
+                                // revision inside the binding so completion/cancellation
+                                // restores the correct themed icon even without a model reset.
+                                const revision = folderPane.spamScanRevision
+                                if (revision >= 0 && !Demo.on && Mail.localSpamFolderScanning(
+                                        Mail.notificationAccountKey(accountIndex), mailBox))
+                                    return "edit-find"
                                 if (mailBox.toUpperCase() === "INBOX")
                                     return "mail-folder-inbox"
                                 const leaf = mailBox.split(/[/.]/).pop().toLowerCase()
@@ -2349,7 +2415,7 @@ Kirigami.ApplicationWindow {
                                                         spacing: Kirigami.Units.smallSpacing
 
                                                         Kirigami.Icon {
-                                                            source: ThemeIcons.visibleGlyph(folderPane.folderIcon(folderDelegate.mailBox),
+                                                            source: ThemeIcons.visibleGlyph(folderPane.folderIcon(folderDelegate.mailBox, accountSection.index),
                                                                 Kirigami.Units.iconSizes.small, color,
                                                                 folderDelegate.highlighted ? Kirigami.Theme.highlightColor : root.panelColor)
                                                             Layout.preferredWidth: Kirigami.Units.iconSizes.small
@@ -2545,6 +2611,7 @@ Kirigami.ApplicationWindow {
                                                         onClicked: mouse => {
                                                             if (mouse.button === Qt.RightButton) {
                                                                 folderMenu.mailBox = folderDelegate.mailBox
+                                                                folderMenu.spamAccount = Mail.notificationAccountKey(Mail.currentAccount)
                                                                 folderMenu.name = folderDelegate.name
                                                                 folderMenu.popup()
                                                                 return
@@ -2658,7 +2725,7 @@ Kirigami.ApplicationWindow {
                                                             spacing: Kirigami.Units.smallSpacing
 
                                                             Kirigami.Icon {
-                                                                source: ThemeIcons.visibleGlyph(folderPane.folderIcon(cachedFolderDelegate.modelData.mailBox),
+                                                                source: ThemeIcons.visibleGlyph(folderPane.folderIcon(cachedFolderDelegate.modelData.mailBox, accountSection.index),
                                                                     Kirigami.Units.iconSizes.small, color,
                                                                     root.panelColor)
                                                                 Layout.preferredWidth: Kirigami.Units.iconSizes.small
@@ -2743,6 +2810,7 @@ Kirigami.ApplicationWindow {
                                                                 Mail.openFolderInAccount(
                                                                     accountSection.index, box)
                                                                 folderMenu.mailBox = box
+                                                                folderMenu.spamAccount = Mail.notificationAccountKey(accountSection.index)
                                                                 folderMenu.name = nm
                                                                 folderMenu.popup()
                                                             }

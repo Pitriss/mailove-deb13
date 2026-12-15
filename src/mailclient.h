@@ -35,6 +35,7 @@
 #include "messagelistmodel.h"
 #include "pgpengine.h"
 #include "spamheuristics.h"
+#include "localspam.h"
 
 class QThread;
 
@@ -311,6 +312,19 @@ public:
     bool accountPgpEncryptByDefault() const;
     bool accountPgpAutoWkd() const;
     Q_INVOKABLE QVariantMap accountDetails(int index) const;
+    Q_INVOKABLE QVariantMap localSpamSettings(int index) const;
+    Q_INVOKABLE bool setLocalSpamDebugLogging(int index, bool enabled);
+    Q_INVOKABLE QStringList localSpamFolders(int index);
+    Q_INVOKABLE QVariantMap localSpamAvailability() const;
+    Q_INVOKABLE bool saveLocalSpamSettings(int index, const QVariantMap &values);
+    Q_INVOKABLE QVariantMap localSpamStatistics(int index) const;
+    Q_INVOKABLE void trainLocalSpamFolder(int index, const QString &folder, bool spam);
+    Q_INVOKABLE bool canFindLocalSpam() const;
+    Q_INVOKABLE void findLocalSpam(const QVariantList &rows);
+    Q_INVOKABLE bool canFindLocalSpamInFolder(const QString &account, const QString &folder) const;
+    Q_INVOKABLE bool localSpamFolderScanning(const QString &account, const QString &folder) const;
+    Q_INVOKABLE void findLocalSpamInFolder(const QString &account, const QString &folder, bool unreadOnly);
+    Q_INVOKABLE void cancelLocalSpamFolderScan(const QString &account, const QString &folder);
     // Stable preference key, not the account's reorderable list index.
     // An imported local archive does not receive incoming mail.
     Q_INVOKABLE QString notificationAccountKey(int index) const;
@@ -719,6 +733,7 @@ Q_SIGNALS:
     void accountChanged();
     void connectedChanged();
     void spamRetentionDaysChanged();
+    void localSpamChanged();
     void spamSkipTrashChanged();
     void busyChanged();
     void statusTextChanged();
@@ -1371,6 +1386,42 @@ private:
     /// The body-stage half of the auto-move: files one watched new arrival
     /// whose re-score crossed the threshold.
     void autoFileSpamMessage(const QString &folder, qint64 uid);
+    using RawSpamReady = std::function<void(const QByteArray &)>;
+    void fetchLocalSpamBody(MailBackend *backend, const QString &folder, const QString &remoteId,
+                            bool interactive, RawSpamReady done);
+    struct LocalSpamEngineStats {
+        qsizetype spam = 0, ham = 0, unsure = 0, errors = 0, noScore = 0;
+        bool hasScore = false;
+        double minimum = 0, maximum = 0;
+        QString firstProblem;
+    };
+    struct LocalSpamScanStats {
+        qsizetype total = 0, processed = 0, scanned = 0, spam = 0, failed = 0, queued = 0;
+        qsizetype ham = 0, unsure = 0, bodyFailed = 0, filterFailed = 0;
+        qsizetype moveDisabled = 0, protectedFolder = 0, missingTarget = 0;
+        qsizetype userCleared = 0, journalFailed = 0;
+        bool unreadOnly = false;
+        QHash<QString, LocalSpamEngineStats> engines;
+        void record(const LocalSpam::Result &result, const LocalSpam::Config &config);
+    };
+    QString localSpamScanReport(const LocalSpamScanStats &stats, const LocalSpam::Config &config) const;
+    void finishLocalSpamScan(const QString &account, const QString &title,
+                             const LocalSpamScanStats &stats, const LocalSpam::Config &config);
+    void scanLocalSpam(MailBackend *backend, const QString &account, const QString &folder,
+                       const QList<MessageListModel::Header> &rows,
+                       const std::function<bool()> &valid, const std::function<void()> &done,
+                       bool manual = false, std::shared_ptr<LocalSpamScanStats> stats = {});
+    void manualLocalSpam(const QVariantList &rows, LocalSpam::Action action, const QString &target);
+    void localSpamStatus(const QString &account, const QString &status);
+    LocalSpam m_localSpam{this};
+    QHash<QString, QString> m_localSpamStatus;
+    QHash<QString, QString> m_localSpamLastScan;
+    QHash<QString, quint64> m_localSpamInFlight;
+    QSet<QString> m_localSpamTraining;
+    QHash<QString, QString> m_localSpamFolderScans;
+    QSet<QString> m_localSpamCancelledScans;
+    quint64 m_localSpamSerial = 0;
+    quint64 m_localSpamSession = 0;
     /// The scoring context for one message, built from the store and the
     /// account. Shared by the header pass and the body pass so the two cannot
     /// disagree about who the sender is.
@@ -1393,7 +1444,7 @@ private:
     void appendScoredHeaders(QList<MessageListModel::Header> &out,
                              const QString &folder,
                              const QList<MailBackend::HeaderInfo> &infos,
-                             const QStringList &authDomains);
+                             const QStringList &authDomains, const QString &scoringAccount = {});
     /// True for the folders spam scoring applies to.
     ///
     /// Two of them. The Inbox, because that is where spam arrives and where a

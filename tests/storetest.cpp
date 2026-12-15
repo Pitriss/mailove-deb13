@@ -120,6 +120,101 @@ int main(int argc, char **argv)
     check(refreshed.remoteId == QLatin1String("Mdeadbeef01"),
           QStringLiteral("a refresh without a remote id keeps the recorded one"));
 
+    out() << "local spam delayed moves" << Qt::endl;
+    const QString secondAccount = QStringLiteral("other-spam@example.net");
+    store.storeHeadersIn(secondAccount, folder, {makeHeader(102, QStringLiteral("other account"), QStringLiteral("different-id"))});
+    check(store.localSpamCandidate(account, folder, 102, QStringLiteral("Mdeadbeef01")),
+          QStringLiteral("candidate matches the selected account's opaque remote ID"));
+    check(!store.localSpamCandidate(secondAccount, folder, 102, QStringLiteral("Mdeadbeef01")),
+          QStringLiteral("same UID in another account cannot match the candidate"));
+    store.setSpamVerdictIn(secondAccount, folder, 102, 99, MessageListModel::SpamWithBody, QStringLiteral("external"));
+    store.setSpamVerdictIn(account, folder, 102, -999, MessageListModel::SpamUserCleared, QStringLiteral("manual"));
+    check(!store.localSpamCandidate(account, folder, 102, QStringLiteral("Mdeadbeef01")),
+          QStringLiteral("automatic scan respects explicit non-spam decision"));
+    check(store.localSpamCandidate(account, folder, 102, QStringLiteral("Mdeadbeef01"), true),
+          QStringLiteral("explicit user action may reverse a previous verdict"));
+    const QByteArray fingerprint("test-fingerprint");
+    const QVariantMap engineResults{{"spamassassin", QVariantMap{{"score", 6.25}, {"verdict", "spam"}}},
+                                    {"bogofilter", QVariantMap{{"score", .95}, {"verdict", "ham"}}}};
+    store.storeLocalSpamResults(account, fingerprint, engineResults);
+    check(store.localSpamResults(account, fingerprint).value("spamassassin").toMap().value("score").toDouble() == 6.25,
+          QStringLiteral("individual SpamAssassin score survives cache storage"));
+    check(store.localSpamResults(account, fingerprint).value("bogofilter").toMap().value("score").toDouble() == .95,
+          QStringLiteral("individual Bogofilter score survives cache storage"));
+    check(store.localSpamResults(secondAccount, fingerprint).isEmpty(),
+          QStringLiteral("same message content does not share scores across accounts"));
+    store.storeLocalSpamResults(secondAccount, fingerprint, engineResults);
+    store.clearLocalSpamResults(secondAccount);
+    check(store.localSpamResults(secondAccount, fingerprint).isEmpty()
+          && !store.localSpamResults(account, fingerprint).isEmpty(),
+          QStringLiteral("reset scores affects only its account"));
+    store.resetLocalSpamVerdicts(secondAccount);
+    check(store.spamStateOf(folder, 102) == MessageListModel::SpamUserCleared,
+          QStringLiteral("resetting another account leaves current user decision intact"));
+    store.softDeleteMessagesIn(secondAccount, folder, {102});
+    check(!store.localSpamCandidate(secondAccount, folder, 102, QStringLiteral("different-id"), true),
+          QStringLiteral("no delayed decision can act on a hidden message"));
+    store.removeMessagesIn(secondAccount, folder, {102});
+    store.setSpamVerdictIn(account, folder, 102, refreshed.spamScore, refreshed.spamState, refreshed.spamDetail);
+
+    out() << "local spam folder snapshot" << Qt::endl;
+    const QString scanFolder = QStringLiteral("spam-scan-test");
+    QList<MessageListModel::Header> scanRows;
+    for (qint64 i = 1; i <= 1205; ++i) {
+        auto h = makeHeader(i, QStringLiteral("scan sample"), QStringLiteral("opaque-%1").arg(i));
+        h.seen = i % 3 == 0;
+        scanRows.append(h);
+    }
+    store.storeHeadersIn(account, scanFolder, scanRows);
+    store.storeHeadersIn(secondAccount, scanFolder, {makeHeader(1, QStringLiteral("other"), QStringLiteral("other-id"))});
+    store.softDeleteMessagesIn(account, scanFolder, {2});
+    bool scanOk = false;
+    const auto folderCandidates = store.localSpamFolderCandidates(account, scanFolder, false, &scanOk);
+    check(scanOk && folderCandidates.size() == 1204,
+          QStringLiteral("whole synchronized folder snapshot is not capped at 1000 rows and excludes hidden mail"));
+    check(!folderCandidates.isEmpty() && folderCandidates.first().uid == 1
+          && folderCandidates.first().remoteId == QLatin1String("opaque-1")
+          && folderCandidates.last().uid == 1205,
+          QStringLiteral("snapshot retains opaque IDs and the entire folder range"));
+    const auto otherCandidates = store.localSpamFolderCandidates(secondAccount, scanFolder, false, &scanOk);
+    check(scanOk && otherCandidates.size() == 1 && otherCandidates.first().remoteId == QLatin1String("other-id"),
+          QStringLiteral("folder scanning never shares identical local UIDs across accounts"));
+    const auto emptyCandidates = store.localSpamFolderCandidates(account, QStringLiteral("not-cached"), false, &scanOk);
+    check(scanOk && emptyCandidates.isEmpty(), QStringLiteral("empty folder snapshot is distinct from a query failure"));
+    const auto unread = store.localSpamFolderCandidates(account, scanFolder, true, &scanOk);
+    check(scanOk && unread.size() == 803 && unread.first().uid == 1 && unread.last().uid == 1205
+          && std::all_of(unread.cbegin(), unread.cend(), [](const auto &h) {
+              return h.uid != 2 && h.uid % 3 != 0 && h.remoteId == QStringLiteral("opaque-%1").arg(h.uid);
+          }), QStringLiteral("unread snapshot excludes seen and hidden mail across the entire synchronized folder"));
+    const auto otherUnread = store.localSpamFolderCandidates(secondAccount, scanFolder, true, &scanOk);
+    check(scanOk && otherUnread.size() == 1 && otherUnread.first().remoteId == QLatin1String("other-id"),
+          QStringLiteral("unread snapshots are account-scoped"));
+    check(store.localSpamCandidate(account, scanFolder, 1, QStringLiteral("opaque-1"), true, true),
+          QStringLiteral("unread message is eligible for an unread-only scan"));
+    store.setSeen(scanFolder, 1);
+    check(!store.localSpamCandidate(account, scanFolder, 1, QStringLiteral("opaque-1"), true, true)
+          && store.localSpamCandidate(account, scanFolder, 1, QStringLiteral("opaque-1"), true, false),
+          QStringLiteral("reading a message invalidates pending unread-only decisions, not ordinary scans"));
+    store.setFolderSeen(scanFolder);
+    const auto noUnread = store.localSpamFolderCandidates(account, scanFolder, true, &scanOk);
+    check(scanOk && noUnread.isEmpty(), QStringLiteral("a fully read folder is an empty successful unread snapshot"));
+    const auto stillOtherUnread = store.localSpamFolderCandidates(secondAccount, scanFolder, true, &scanOk);
+    check(scanOk && stillOtherUnread.size() == 1, QStringLiteral("read flags in one account do not affect another"));
+    auto noRemoteId = makeHeader(1206, QStringLiteral("empty remote id"), QStringLiteral(""));
+    noRemoteId.seen = false;
+    store.storeHeadersIn(account, scanFolder, {noRemoteId});
+    const auto noRemoteCandidates = store.localSpamFolderCandidates(account, scanFolder, true, &scanOk);
+    check(scanOk && noRemoteCandidates.size() == 1 && noRemoteCandidates.first().remoteId == QLatin1String("1206")
+          && store.localSpamCandidate(account, scanFolder, 1206, QStringLiteral("1206"), true, true),
+          QStringLiteral("legacy empty remote ID uses the same UID fallback in snapshot and revalidation"));
+    store.removeMessagesIn(account, scanFolder, {1206});
+    store.removeMessagesIn(account, scanFolder, [&scanRows] {
+        QList<qint64> ids;
+        for (const auto &row : scanRows) ids.append(row.uid);
+        return ids;
+    }());
+    store.removeMessagesIn(secondAccount, scanFolder, {1});
+
     out() << "messagesOlderThan" << Qt::endl;
 
     // What the spam sweep runs on. It deletes on the server by remote id and

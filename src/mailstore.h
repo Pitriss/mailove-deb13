@@ -14,6 +14,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
+#include <QVariantMap>
 
 #include <functional>
 #include <tuple>
@@ -182,6 +183,28 @@ public:
     /// 3 exempt or not scored here, 4 answered by the user.
     void setSpamVerdict(const QString &folder, qint64 uid, int score, int state,
                         const QString &detail);
+    void setSpamVerdictIn(const QString &account, const QString &folder, qint64 uid,
+                          int score, int state, const QString &detail);
+    // Revalidate identity, visibility and (for unread-only scans) the current
+    // read flag before fetching/classifying or accepting a delayed verdict.
+    bool localSpamCandidate(const QString &account, const QString &folder, qint64 uid,
+                            const QString &remoteId, bool allowUserCleared = false,
+                            bool unreadOnly = false);
+    // Synchronized, visible message identities in a folder, with no GUI
+    // paging limit. Optionally snapshot only unread mail. Full bodies are
+    // fetched separately by the scanner.
+    QList<MessageListModel::Header> localSpamFolderCandidates(const QString &account,
+                                                             const QString &folder, bool unreadOnly,
+                                                             bool *ok = nullptr);
+    void resetLocalSpamVerdicts(const QString &account);
+    // Full-message fingerprints, scoped to the account, survive folder moves
+    // without associating a score with a reused UID or spoofed Message-ID.
+    void storeLocalSpamResults(const QString &account, const QByteArray &fingerprint,
+                               const QVariantMap &results);
+    QVariantMap localSpamResults(const QString &account, const QByteArray &fingerprint);
+    void clearLocalSpamResults(const QString &account);
+    QList<qint64> completeTrainingUids(const QString &account, const QString &folder, int limit);
+    QByteArray completeTrainingBody(const QString &account, const QString &folder, qint64 uid);
     /// One cached message's raw bytes, for the recipient backfill.
     struct RawRow {
         qint64 uid = 0;

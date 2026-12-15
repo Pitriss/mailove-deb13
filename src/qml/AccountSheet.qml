@@ -44,7 +44,7 @@ Item {
 
     /// 0 = Accounts, 1 = General, 2 = Look and feel, 3 = Shortcuts,
     /// 4 = About, 5 = Advanced, 6 = System tray, 7 = KeePassXC,
-    /// 8 = CardDAV Accounts.
+    /// 8 = CardDAV Accounts, 9 = Spam filtering.
     property int page: 0
     // Leaving the Accounts page commits what was typed on it, the same as
     // leaving a field does.
@@ -882,6 +882,17 @@ Item {
                 icon.source: resolvedThemeIcon.source
                 highlighted: sheet.page === 8
                 onClicked: sheet.page = 8
+            }
+            QQC2.ItemDelegate {
+                Layout.fillWidth: true
+                text: "Spam filtering"
+                readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon("mail-mark-junk",
+                    Kirigami.Units.iconSizes.smallMedium, (highlighted || down) ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor,
+                    (highlighted || down) ? Kirigami.Theme.highlightColor : Kirigami.Theme.backgroundColor)
+                icon.name: resolvedThemeIcon.name
+                icon.source: resolvedThemeIcon.source
+                highlighted: sheet.page === 9
+                onClicked: sheet.page = 9
             }
             QQC2.ItemDelegate {
                 Layout.fillWidth: true
@@ -2971,6 +2982,15 @@ Item {
 
         // --- Page 8: CardDAV Accounts ---
         CardDavAccountsPage {}
+
+        // --- Page 9: Spam filtering ---
+        Loader {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.preferredWidth: 0
+            active: sheet.page === 9
+            sourceComponent: LocalSpamPage {}
+        }
 
         } // StackLayout
         } // content RowLayout

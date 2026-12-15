@@ -70,6 +70,8 @@ class MessageContext : public QObject
     /// Per-message opt-in for remote images/CSS/fonts (persisted per sender).
     Q_PROPERTY(bool remoteContentAllowed READ remoteContentAllowed
                    WRITE setRemoteContentAllowed NOTIFY remoteContentAllowedChanged)
+    /// Individual last-scan scores of the configured local spam engines.
+    Q_PROPERTY(QVariantList localSpamScores READ localSpamScores NOTIFY localSpamScoresChanged)
     /// DKIM verification we performed ourselves, as opposed to authInfo, which
     /// is only what the receiving server said. "" while still checking, then
     /// one of none/pass/fail/temperror/permerror.
@@ -144,6 +146,7 @@ public:
     QString cc() const { return m_cc; }
     QString date() const { return m_date; }
     QString authInfo() const { return m_authInfo; }
+    QVariantList localSpamScores() const;
     QString bodyUrl() const { return m_bodyUrl; }
     QVariantList attachments() const { return m_attachments; }
     QVariantList reactions() const { return m_reactions; }
@@ -219,6 +222,7 @@ Q_SIGNALS:
     void quotePlainTextChanged();
     void reactionsChanged();
     void dkimChanged();
+    void localSpamScoresChanged();
     void cryptoChanged();
 
 private:
@@ -279,6 +283,8 @@ private:
     QString m_htmlBody;  ///< raw HTML part
     QString m_textBody;  ///< plain-text part
     QByteArray m_raw;    ///< complete RFC-822 source
+    QString m_localSpamAccount;
+    QByteArray m_localSpamFingerprint;
     qint64 m_uid = -1;
     QString m_folder;    ///< mailbox this message was opened from
     QString m_sourceKey; ///< account + folder + uid; see sourceKey()

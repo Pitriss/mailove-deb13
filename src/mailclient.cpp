@@ -607,9 +607,12 @@ MailClient::MailClient(QObject *parent)
         // rows and the answer depends on whose they are. An imported archive's
         // "Junk" folder is a record of what some other mail system once
         // decided, not a verdict this client should be restating.
-        if (isLocalAccountKey(scopedFolder.section(QChar(0x1f), 0, 0)))
-            return false;
-        return isJunkFolder(scopedFolder.section(QChar(0x1f), -1));
+        const QString account = scopedFolder.section(QChar(0x1f), 0, 0);
+        const QString folder = scopedFolder.section(QChar(0x1f), -1);
+        if (isLocalAccountKey(account)) return false;
+        const auto c = LocalSpam::config(account);
+        if (c.enabled) return !c.folder.isEmpty() && folder == c.folder;
+        return account == accountKey() ? isJunkFolder(folder) : SpamHeuristics::folderNameLooksJunk(folder);
     });
     m_store.open();
     m_store.setAccountKey(accountKey());
@@ -1143,7 +1146,8 @@ void MailClient::setSpamSkipTrash(bool skip)
 
 bool MailClient::deleteIsPermanent() const
 {
-    return isTrashFolder() || (m_spamSkipTrash && isJunkFolder(m_selectedFolder));
+    return isTrashFolder() || (!LocalSpam::config(accountKey()).enabled
+        && m_spamSkipTrash && isJunkFolder(m_selectedFolder));
 }
 
 void MailClient::setRefreshMinutes(int minutes)
@@ -1666,6 +1670,7 @@ void MailClient::removeAccount(int index)
         }
         m_store.dropAccountJournal(goingKey);
         m_store.dropAccountOutbox(goingKey);
+        m_store.clearLocalSpamResults(goingKey);
         refreshJournalCounts();
         refreshOutboxCount();
     }
@@ -4263,7 +4268,7 @@ static QString spamWatchKey(const QString &account, const QString &folder)
 
 void MailClient::rescoreWithBody(const QString &folder, qint64 uid, KMime::Message *msg)
 {
-    if (!msg || uid <= 0 || !scoresSpamIn(folder))
+    if (!msg || uid <= 0 || LocalSpam::config(accountKey()).enabled || !scoresSpamIn(folder))
         return;
     // The user's own answer, and the exemption, outrank anything a re-score can
     // find. Only the model knows it for a listed message; for one in another
@@ -4455,7 +4460,7 @@ bool MailClient::scoresSpamIn(const QString &folder) const
 void MailClient::appendScoredHeaders(QList<MessageListModel::Header> &out,
                                      const QString &folder,
                                      const QList<MailBackend::HeaderInfo> &infos,
-                                     const QStringList &authDomains)
+                                     const QStringList &authDomains, const QString &scoringAccount)
 {
     // Only where the list will show it: everywhere else this is a string per
     // message the cache would carry and nothing would read.
@@ -4467,6 +4472,23 @@ void MailClient::appendScoredHeaders(QList<MessageListModel::Header> &out,
         return h;
     };
 
+    const QString account = scoringAccount.isEmpty() ? accountKey() : scoringAccount;
+    const auto external = LocalSpam::config(account);
+    if (external.enabled) {
+        for (const auto &info : infos) {
+            if (!info.message || info.uid <= 0) continue;
+            auto h = withRecipients(headerFromBackend(info, authDomains), info);
+            // State 1 lets an external body verdict or manual decision survive
+            // header refresh. Junk membership is marked by the store on read.
+            h.spamState = MessageListModel::SpamFromHeaders;
+            if (folder == external.folder) {
+                h.spamScore = SpamHeuristics::JunkFolderWeight;
+                h.spamDetail = tr("Configured spam folder");
+            }
+            out.append(h);
+        }
+        return;
+    }
     if (!scoresSpamIn(folder)) {
         // Still becomes rows — just unscored ones, settled at SpamExempt so
         // nothing downstream reads the untouched zero as a verdict.
@@ -4800,6 +4822,7 @@ QString MailClient::openFolderSyncStatus(const QString &folder)
 
 void MailClient::teardownSession()
 {
+    ++m_localSpamSession;
     m_spamSwept = false; // the next connection sweeps again
     m_sync->teardown();
     // Closes every connection and reports the state change. Because this is a
@@ -5182,6 +5205,7 @@ void MailClient::handleConnectionLost()
 
 MailClient::~MailClient()
 {
+    m_localSpam.stop();
     // Shutdown joins the workers this object owns directly; the cache workers
     // are MaintenanceScheduler's, and its destructor joins those. If quitting
     // ever hangs, these say which join it is sitting in rather than leaving a
@@ -5459,6 +5483,8 @@ void MailClient::applyFolderListing(const QList<MailBackend::FolderInfo> &listed
 
 bool MailClient::isJunkFolder(const QString &mailBox) const
 {
+    const auto external = LocalSpam::config(accountKey());
+    if (external.enabled) return !external.folder.isEmpty() && mailBox == external.folder;
     // The server's own answer first: RFC 6154 \Junk over IMAP, the `junk` role
     // over JMAP. It settles *which* mailbox is the junk one — but not that no
     // other holds spam, so the name heuristic still runs. This drives the
@@ -5494,6 +5520,9 @@ QString MailClient::trashFolderName() const
 
 QString MailClient::junkFolderName() const
 {
+    const auto external = LocalSpam::config(accountKey());
+    if (external.enabled)
+        return m_folderModel.allMailBoxes().contains(external.folder) ? external.folder : QString();
     if (!m_junkFolder.isEmpty())
         return m_junkFolder;
     const QStringList boxes = m_folderModel.allMailBoxes();
@@ -5506,6 +5535,9 @@ QString MailClient::junkFolderName() const
 
 QString MailClient::junkFolderNameIn(const QString &account)
 {
+    const auto external = LocalSpam::config(account);
+    if (external.enabled && account != accountKey())
+        return m_store.cachedFolders(account).contains(external.folder) ? external.folder : QString();
     if (account == accountKey())
         return junkFolderName();
     // The cache keeps only the names of another account's folders, not the
@@ -5579,8 +5611,702 @@ void MailClient::deleteMessages(const QVariantList &rows)
     }
 }
 
+// Local spam filtering is deliberately outside the built-in scoring path.
+// A configured external engine owns the verdict and never falls back to native
+// auto-filing or retention on a process, connection or configuration error.
+QVariantMap MailClient::localSpamSettings(int index) const
+{
+    bool local = false;
+    const QString key = m_accounts.storedKeyAt(index, &local);
+    QVariantMap map = LocalSpam::config(key).toMap();
+    map.insert("usable", !key.isEmpty() && !local);
+    map.insert("status", m_localSpamStatus.value(key));
+    map.insert("lastScan", m_localSpamLastScan.value(key));
+    map.insert("training", m_localSpamTraining.contains(key));
+    map.insert("scanningFolder", m_localSpamFolderScans.value(key));
+    map.insert("debugLogging", !local && !DemoMode::enabled() && LocalSpam::debugLogging(key));
+    if (!local && !DemoMode::enabled()) map.insert("debugLogPath", LocalSpam::debugLogPath(key));
+    return map;
+}
+
+bool MailClient::setLocalSpamDebugLogging(int index, bool enabled)
+{
+    bool local = false;
+    const QString key = m_accounts.storedKeyAt(index, &local);
+    if (key.isEmpty() || local || DemoMode::enabled()) return false;
+    if (!LocalSpam::setDebugLogging(key, enabled)) {
+        localSpamStatus(key, tr("Could not change private spam debug logging"));
+        return false;
+    }
+    // Diagnostics are independent from classification: no session invalidation
+    // or result resets, and no need to wait for training or scans to finish.
+    Q_EMIT localSpamChanged();
+    return true;
+}
+
+QStringList MailClient::localSpamFolders(int index)
+{
+    bool local = false;
+    const QString key = m_accounts.storedKeyAt(index, &local);
+    if (key.isEmpty() || local) return {};
+    QStringList folders = m_store.cachedFolders(key);
+    if (key == accountKey()) {
+        const QStringList live = m_folderModel.allMailBoxes();
+        if (!live.isEmpty()) folders = live;
+    }
+    folders.removeDuplicates();
+    return folders;
+}
+
+QVariantMap MailClient::localSpamAvailability() const
+{
+    return LocalSpam::availability();
+}
+
+QVariantMap MailClient::localSpamStatistics(int index) const
+{
+    const QString key = m_accounts.storedKeyAt(index);
+    if (key.isEmpty()) return {};
+    QVariantMap stats;
+    for (const QString &engine : LocalSpam::supportedEngines())
+        stats.insert(engine, LocalSpam::statistics(key, engine));
+    return stats;
+}
+
+void MailClient::localSpamStatus(const QString &account, const QString &status)
+{
+    m_localSpamStatus.insert(account, status);
+    Q_EMIT localSpamChanged();
+}
+
+bool MailClient::saveLocalSpamSettings(int index, const QVariantMap &values)
+{
+    bool local = false;
+    const QString key = m_accounts.storedKeyAt(index, &local);
+    if (key.isEmpty() || local || m_localSpamTraining.contains(key)) return false;
+    const auto old = LocalSpam::config(key);
+    const auto c = LocalSpam::Config::fromMap(values);
+    if (c.enabled && c.engines.isEmpty()) {
+        localSpamStatus(key, tr("Select at least one local spam filter"));
+        return false;
+    }
+    // Require an explicit existing folder, never silently guess a destination.
+    if (c.enabled && (c.folder.isEmpty() || !localSpamFolders(index).contains(c.folder)
+                      || c.folder.compare("INBOX", Qt::CaseInsensitive) == 0
+                      || (key == accountKey() && (c.folder == trashFolderName() || listsRecipients(c.folder))))) {
+        localSpamStatus(key, tr("Select a dedicated existing spam folder, not Inbox, Trash or an outgoing folder"));
+        return false;
+    }
+    if (c == old) return true;
+    if (!LocalSpam::saveConfig(key, c)) {
+        localSpamStatus(key, tr("Could not save local spam settings"));
+        return false;
+    }
+    // Old native scores must not masquerade as external verdicts, nor vice
+    // versa. Preserve explicit user decisions, not automatically scored mail.
+    if (c.enabled != old.enabled || c.engines != old.engines || c.intensities != old.intensities
+        || c.combination != old.combination || c.quorum != old.quorum || c.folder != old.folder) {
+        m_store.resetLocalSpamVerdicts(key);
+        m_store.clearLocalSpamResults(key);
+        if (key == accountKey() && !m_selectedFolder.isEmpty() && !m_searchActive)
+            m_messageModel.setHeaders(m_store.cachedHeaders(m_selectedFolder));
+    }
+    if (key == accountKey()) {
+        ++m_localSpamSession; // in-flight decisions belong to the old settings
+        m_spamSwept = false;
+        m_selectedIsJunk = !m_selectedFolder.isEmpty() && isJunkFolderKey(m_selectedFolder);
+        Q_EMIT selectedFolderChanged();
+    }
+    localSpamStatus(key, c.enabled && !LocalSpam::allAvailable(c)
+        ? tr("Saved; a selected filter is unavailable. Automatic spam moves and native retention are disabled.")
+        : tr("Local spam settings saved"));
+    return true;
+}
+
+// A full-body request is correlated by backend, mailbox and opaque remote ID.
+// A deadline is independent of the protocol's own retry logic; late replies
+// cannot complete this request a second time.
+void MailClient::fetchLocalSpamBody(MailBackend *backend, const QString &folder,
+                                    const QString &remoteId, bool interactive, RawSpamReady done)
+{
+    if (!backend || !backend->isConnected() || remoteId.isEmpty()) { done({}); return; }
+    auto callback = std::make_shared<RawSpamReady>(std::move(done));
+    auto connection = std::make_shared<QMetaObject::Connection>();
+    auto invalidated = std::make_shared<QMetaObject::Connection>();
+    auto finish = [callback, connection, invalidated](const QByteArray &raw) {
+        if (!*callback) return;
+        QObject::disconnect(*connection);
+        QObject::disconnect(*invalidated);
+        auto cb = std::move(*callback);
+        *callback = {};
+        cb(raw);
+    };
+    *connection = connect(backend, &MailBackend::bodyFetched, this,
+        [folder, remoteId, finish](const QString &f, const QString &id,
+                                   const std::shared_ptr<KMime::Message> &msg) {
+            if (f != folder || id != remoteId) return;
+            if (!msg || msg->head().isEmpty()) { finish({}); return; }
+            const QByteArray raw = msg->encodedContent();
+            finish(raw.size() <= LocalSpam::maxMessage ? raw : QByteArray());
+        });
+    *invalidated = connect(backend, &MailBackend::folderInvalidated, this,
+        [folder, finish](const QString &f) { if (f == folder) finish({}); });
+    QTimer::singleShot(30000, this, [finish] { finish({}); });
+    backend->fetchBodies(folder, {remoteId},
+        [finish](MailBackend::Error, const QString &) { finish({}); }, interactive);
+}
+
+static QString localSpamMessageKey(const QString &account, const QString &folder, qint64 uid)
+{
+    return account + QChar(0x1f) + folder + QChar(0x1f) + QString::number(uid);
+}
+
+static void localSpamDisposition(const QString &account, QVariantMap fields,
+                                 const QString &reason, qint64 journalId = 0)
+{
+    fields.insert("reason", reason);
+    if (journalId > 0) fields.insert("journal_id", QString::number(journalId));
+    LocalSpam::debugLog(account, QStringLiteral("disposition"), fields);
+}
+
+static void localSpamMoveReply(const QString &account, const MailStore::JournalOp &op,
+                               MailBackend::Error error, bool background)
+{
+    if (op.op != "move" || !LocalSpam::debugLogging(account)) return;
+    const auto config = LocalSpam::config(account);
+    if (!config.enabled || config.folder.isEmpty()
+        || (op.folder != config.folder && op.target != config.folder)) return;
+    QString outcome;
+    switch (error) {
+    case MailBackend::Error::None: outcome = "confirmed"; break;
+    case MailBackend::Error::NotFound: outcome = "not_found"; break;
+    case MailBackend::Error::Auth: outcome = "authentication"; break;
+    case MailBackend::Error::Connection: outcome = "connection"; break;
+    case MailBackend::Error::Throttled: outcome = "throttled"; break;
+    case MailBackend::Error::Protocol: outcome = "protocol_error"; break;
+    }
+    auto fields = LocalSpam::debugContext(op.folder, op.uids.size() == 1 ? op.uids.first() : 0,
+                                         background ? "background" : "journal");
+    fields.insert("journal_id", QString::number(op.id));
+    fields.insert("outcome", outcome);
+    fields.insert("attempt", op.tries + 1);
+    fields.insert("messages", QVariant::fromValue<qlonglong>(op.uids.size()));
+    // Never log server-provided error messages or mailbox names.
+    LocalSpam::debugLog(account, QStringLiteral("move_reply"), fields);
+}
+
+bool MailClient::canFindLocalSpam() const
+{
+    const auto c = LocalSpam::config(accountKey());
+    return !m_acct.local && !m_searchActive && !m_selectedFolder.isEmpty()
+        && !m_localSpamFolderScans.contains(accountKey()) && !m_localSpamTraining.contains(accountKey())
+        && c.enabled && !c.folder.isEmpty() && LocalSpam::anyAvailable(c) && !DemoMode::enabled();
+}
+
+void MailClient::findLocalSpam(const QVariantList &rows)
+{
+    if (!canFindLocalSpam()) return;
+    const QString account = accountKey(), folder = m_selectedFolder;
+    const quint64 session = m_localSpamSession;
+    QPointer<MailBackend> backend = m_backend;
+    QList<MessageListModel::Header> selected;
+    QSet<qint64> seen;
+    for (const QVariant &v : rows) {
+        const int row = v.toInt();
+        const qint64 uid = m_messageModel.uidAt(row);
+        if (uid <= 0 || seen.contains(uid)) continue;
+        seen.insert(uid);
+        MessageListModel::Header h;
+        h.uid = uid;
+        h.remoteId = remoteIdOfRow(row, uid);
+        selected.append(h);
+    }
+    if (selected.isEmpty()) return;
+    const auto c = LocalSpam::config(account);
+    auto stats = std::make_shared<LocalSpamScanStats>();
+    stats->total = selected.size();
+    m_localSpamCancelledScans.remove(account);
+    m_localSpamFolderScans.insert(account, folder);
+    const auto valid = [this, account, folder, session, backend, c] {
+        return account == accountKey() && folder == m_selectedFolder && !DemoMode::enabled()
+            && !m_searchActive && session == m_localSpamSession && backend == m_backend
+            && !m_localSpamCancelledScans.contains(account) && LocalSpam::config(account) == c;
+    };
+    const QString message = tr("Checking %1 selected messages in %2 for spam").arg(stats->total).arg(folder);
+    localSpamStatus(account, message);
+    setStatus(message);
+    scanLocalSpam(backend, account, folder, selected, valid,
+        [this, account, folder, valid, stats, c] {
+            const bool finished = valid() && stats->processed == stats->total;
+            finishLocalSpamScan(account,
+                (finished ? tr("Selected-message spam scan finished: %1")
+                          : tr("Selected-message spam scan stopped: %1")).arg(folder), *stats, c);
+        }, true, stats);
+}
+
+bool MailClient::canFindLocalSpamInFolder(const QString &account, const QString &folder) const
+{
+    if (account.isEmpty() || account != accountKey() || m_acct.local || DemoMode::enabled()
+        || folder.isEmpty() || !m_folderModel.selectableMailBoxes().contains(folder)
+        || m_localSpamFolderScans.contains(account) || m_localSpamTraining.contains(account))
+        return false;
+    const auto c = LocalSpam::config(account);
+    return c.enabled && !c.folder.isEmpty() && LocalSpam::anyAvailable(c);
+}
+
+bool MailClient::localSpamFolderScanning(const QString &account, const QString &folder) const
+{
+    return !account.isEmpty() && !folder.isEmpty() && m_localSpamFolderScans.value(account) == folder;
+}
+
+void MailClient::cancelLocalSpamFolderScan(const QString &account, const QString &folder)
+{
+    if (!localSpamFolderScanning(account, folder)) return;
+    m_localSpamCancelledScans.insert(account);
+    LocalSpam::debugLog(account, QStringLiteral("scan_cancel_requested"),
+                        LocalSpam::debugContext(folder, 0, "manual"));
+    localSpamStatus(account, tr("Cancelling folder spam scan; queued moves are retained"));
+}
+
+void MailClient::findLocalSpamInFolder(const QString &account, const QString &folder, bool unreadOnly)
+{
+    if (!canFindLocalSpamInFolder(account, folder)) return;
+    bool ok = false;
+    const auto rows = m_store.localSpamFolderCandidates(account, folder, unreadOnly, &ok);
+    if (!ok || rows.isEmpty()) {
+        const QString message = !ok ? tr("Could not read the folder's synchronized message index")
+            : unreadOnly ? tr("No synchronized unread messages in this folder")
+                         : tr("No synchronized messages in this folder yet");
+        localSpamStatus(account, message);
+        setStatus(message);
+        return;
+    }
+    const auto c = LocalSpam::config(account);
+    const quint64 session = m_localSpamSession;
+    QPointer<MailBackend> backend = m_backend;
+    auto stats = std::make_shared<LocalSpamScanStats>();
+    stats->total = rows.size();
+    stats->unreadOnly = unreadOnly;
+    m_localSpamCancelledScans.remove(account);
+    m_localSpamFolderScans.insert(account, folder);
+    const auto valid = [this, account, folder, session, backend, c] {
+        return account == accountKey() && backend && backend == m_backend
+            && session == m_localSpamSession && !DemoMode::enabled()
+            && !m_localSpamCancelledScans.contains(account)
+            && m_folderModel.selectableMailBoxes().contains(folder)
+            && LocalSpam::config(account) == c;
+    };
+    const QString message = (unreadOnly ? tr("Checking %1 synchronized unread messages in %2 for spam")
+                                        : tr("Checking %1 synchronized messages in %2 for spam"))
+        .arg(stats->total).arg(folder);
+    localSpamStatus(account, message);
+    setStatus(message);
+    // The folder, account and identities are snapshotted from the cache. It
+    // is safe to browse another folder while this runs; changing the account,
+    // settings, mailbox identity or cancelling stops outstanding decisions.
+    scanLocalSpam(backend, account, folder, rows, valid,
+        [this, account, folder, valid, stats, c] {
+            const bool finished = valid() && stats->processed == stats->total;
+            const QString title = (stats->unreadOnly
+                ? (finished ? tr("Unread spam scan finished: %1") : tr("Unread spam scan stopped: %1"))
+                : (finished ? tr("Folder spam scan finished: %1") : tr("Folder spam scan stopped: %1"))).arg(folder);
+            finishLocalSpamScan(account, title, *stats, c);
+        }, true, stats);
+}
+
+void MailClient::LocalSpamScanStats::record(const LocalSpam::Result &result, const LocalSpam::Config &config)
+{
+    // Counts describe the individual engine's effective verdict, including
+    // earlier explicit training. The numeric range is its actual raw score.
+    for (const QString &engine : config.engines) {
+        auto &s = engines[engine];
+        const auto item = result.results.value(engine).toMap();
+        const QString verdict = item.value("verdict").toString();
+        if (verdict == "spam") ++s.spam;
+        else if (verdict == "ham") ++s.ham;
+        else if (verdict == "unsure") ++s.unsure;
+        else ++s.errors;
+        bool ok = false;
+        const double score = item.value("score").toDouble(&ok);
+        if (ok) {
+            if (!s.hasScore) s.minimum = s.maximum = score;
+            else { s.minimum = qMin(s.minimum, score); s.maximum = qMax(s.maximum, score); }
+            s.hasScore = true;
+        } else {
+            ++s.noScore;
+        }
+        if (s.firstProblem.isEmpty() && (verdict == "error" || verdict.isEmpty()
+                                        || (verdict == "unsure" && !ok)))
+            s.firstProblem = item.value("detail", result.detail).toString();
+    }
+    if (result.verdict == LocalSpam::Verdict::Error) { ++failed; ++filterFailed; return; }
+    ++scanned;
+    if (result.verdict == LocalSpam::Verdict::Spam) ++spam;
+    else if (result.verdict == LocalSpam::Verdict::Ham) ++ham;
+    else ++unsure;
+}
+
+QString MailClient::localSpamScanReport(const LocalSpamScanStats &s, const LocalSpam::Config &c) const
+{
+    QStringList lines;
+    lines << tr("%1/%2 processed; %3 classified (spam %4, ham %5, unsure %6); %7 moves queued; %8 failed; %9 skipped")
+        .arg(s.processed).arg(s.total).arg(s.scanned).arg(s.spam).arg(s.ham).arg(s.unsure)
+        .arg(s.queued).arg(s.failed).arg(s.processed - s.scanned - s.failed);
+    lines << tr("Policy: %1; %2/%3 positive votes required; automatic moves: %4")
+        .arg(c.combination).arg(c.requiredVotes()).arg(c.engines.size())
+        .arg(c.autoMove ? tr("on") : tr("off"));
+    if (s.bodyFailed || s.filterFailed)
+        lines << tr("Failures: %1 missing or oversized full messages; %2 filter errors")
+            .arg(s.bodyFailed).arg(s.filterFailed);
+    if (s.moveDisabled || s.protectedFolder || s.missingTarget || s.userCleared || s.journalFailed)
+        lines << tr("Positive results not moved: %1 automatic moves off; %2 protected/source spam folder; %3 target missing; %4 manually cleared; %5 journal failures")
+            .arg(s.moveDisabled).arg(s.protectedFolder).arg(s.missingTarget).arg(s.userCleared).arg(s.journalFailed);
+    for (const QString &engine : c.engines) {
+        const auto e = s.engines.value(engine);
+        const int precision = engine == "bogofilter" ? 4 : 2;
+        const QString range = e.hasScore
+            ? QString::number(e.minimum, 'f', precision) + " .. " + QString::number(e.maximum, 'f', precision)
+            : tr("none");
+        lines << tr("%1: spam %2, ham %3, unsure %4, errors %5; cutoff %6; scores %7; no numeric score %8")
+            .arg(LocalSpam::engineName(engine)).arg(e.spam).arg(e.ham).arg(e.unsure).arg(e.errors)
+            .arg(QString::number(LocalSpam::threshold(c, engine), 'f', precision)).arg(range).arg(e.noScore);
+        if (!e.firstProblem.isEmpty()) lines << tr("  First problem: %1").arg(e.firstProblem);
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+void MailClient::finishLocalSpamScan(const QString &account, const QString &title,
+                                    const LocalSpamScanStats &stats, const LocalSpam::Config &config)
+{
+    m_localSpamFolderScans.remove(account);
+    m_localSpamCancelledScans.remove(account);
+    const QString report = title + QLatin1Char('\n') + localSpamScanReport(stats, config);
+    m_localSpamLastScan.insert(account, report);
+    const auto count = [](qsizetype n) { return QVariant::fromValue<qlonglong>(n); };
+    LocalSpam::debugLog(account, QStringLiteral("manual_scan_summary"),
+        {{"total", count(stats.total)}, {"processed", count(stats.processed)},
+         {"scanned", count(stats.scanned)}, {"spam", count(stats.spam)},
+         {"ham", count(stats.ham)}, {"unsure", count(stats.unsure)},
+         {"failed", count(stats.failed)}, {"body_failed", count(stats.bodyFailed)},
+         {"filter_failed", count(stats.filterFailed)}, {"moves_queued", count(stats.queued)},
+         {"move_disabled", count(stats.moveDisabled)}, {"protected_folder", count(stats.protectedFolder)},
+         {"missing_target", count(stats.missingTarget)}, {"journal_failed", count(stats.journalFailed)},
+         {"user_cleared", count(stats.userCleared)}, {"unread_only", stats.unreadOnly}});
+    localSpamStatus(account, report);
+    // Only aggregate counts and our own diagnostic descriptions, never raw
+    // mail or untrusted process stderr. The report remains visible after a
+    // subsequent automatic scan updates the account's transient status.
+    if (!DemoMode::enabled()) qCInfo(logSpam).noquote() << "local spam scan:" << report;
+    if (account == accountKey()) setStatus(title + tr(" — %1 spam, %2 moves queued, %3 failed")
+        .arg(stats.spam).arg(stats.queued).arg(stats.failed));
+}
+
+void MailClient::scanLocalSpam(MailBackend *backend, const QString &account, const QString &folder,
+                               const QList<MessageListModel::Header> &rows,
+                               const std::function<bool()> &valid, const std::function<void()> &done,
+                               bool manual, std::shared_ptr<LocalSpamScanStats> stats)
+{
+    const auto c = LocalSpam::config(account);
+    if (!c.enabled || c.folder.isEmpty() || (!manual && (c.folder == folder || !backend
+        || !backend->isInboxFolder(folder))) || !LocalSpam::anyAvailable(c)) {
+        if (c.enabled && !LocalSpam::anyAvailable(c))
+            localSpamStatus(account, tr("Local spam filters unavailable; mail left in place"));
+        if (c.enabled) {
+            auto fields = LocalSpam::debugContext(folder, 0, manual ? "manual_scan" : "arrival");
+            fields.insert("reason", c.folder.isEmpty() ? "no_spam_folder"
+                : !LocalSpam::anyAvailable(c) ? "filters_unavailable" : "folder_not_eligible");
+            LocalSpam::debugLog(account, QStringLiteral("scan_batch_skipped"), fields);
+        }
+        done();
+        return;
+    }
+    QPointer<MailBackend> connection = backend;
+    const QString scanSource = !manual ? QStringLiteral("arrival")
+        : (stats && stats->unreadOnly) ? QStringLiteral("manual_unread") : QStringLiteral("manual_scan");
+    auto batchDiagnostics = LocalSpam::debugContext(folder, 0, scanSource);
+    batchDiagnostics.insert("messages", QVariant::fromValue<qlonglong>(rows.size()));
+    LocalSpam::debugLog(account, QStringLiteral("scan_batch_started"), batchDiagnostics);
+    auto queue = std::make_shared<QList<MessageListModel::Header>>(rows);
+    auto step = std::make_shared<std::function<void()>>();
+    std::weak_ptr<std::function<void()>> weakStep = step;
+    *step = [this, connection, account, folder, c, queue, weakStep, valid, done, manual, stats, scanSource] {
+        const auto step = weakStep.lock();
+        if (!step) return;
+        if ((!manual && (!connection || !connection->isConnected())) || !valid()
+            || LocalSpam::config(account) != c || queue->isEmpty()) { done(); return; }
+        const auto h = queue->takeFirst();
+        const QString id = h.remoteId.isEmpty() ? QString::number(h.uid) : h.remoteId;
+        const QString key = localSpamMessageKey(account, folder, h.uid);
+        const auto diagnostics = LocalSpam::debugContext(folder, h.uid, scanSource);
+        auto next = [this, step, account, folder, stats, valid] {
+            if (stats) {
+                ++stats->processed;
+                if (valid()) {
+                    const QString status = (stats->unreadOnly
+                        ? tr("Scanning unread messages in %1 — %2/%3 processed, %4 spam, %5 moves queued, %6 failed")
+                        : tr("Scanning %1 — %2/%3 processed, %4 spam, %5 moves queued, %6 failed"))
+                        .arg(folder).arg(stats->processed).arg(stats->total).arg(stats->spam)
+                        .arg(stats->queued).arg(stats->failed);
+                    localSpamStatus(account, status);
+                    if (account == accountKey()) setStatus(status);
+                }
+            }
+            QTimer::singleShot(0, this, [step] { (*step)(); });
+        };
+        const bool unreadOnly = stats && stats->unreadOnly;
+        if (!m_store.localSpamCandidate(account, folder, h.uid, id, manual, unreadOnly)
+            || m_localSpamInFlight.contains(key)) {
+            localSpamDisposition(account, diagnostics, QStringLiteral("not_eligible_or_already_running"));
+            next(); return;
+        }
+        const quint64 token = ++m_localSpamSerial;
+        m_localSpamInFlight.insert(key, token);
+        const auto alive = [this, connection, account, c, key, token, valid, folder, h, id, manual, unreadOnly] {
+            return (manual || (connection && connection->isConnected())) && valid()
+                && LocalSpam::config(account) == c && m_localSpamInFlight.value(key) == token
+                && m_store.localSpamCandidate(account, folder, h.uid, id, manual, unreadOnly);
+        };
+        const auto complete = [this, key, token, next] {
+            if (m_localSpamInFlight.value(key) == token) m_localSpamInFlight.remove(key);
+            next();
+        };
+        auto body = [this, connection, account, folder, c, h, id, alive, complete, manual, stats, diagnostics](const QByteArray &raw) {
+            if (!alive()) {
+                localSpamDisposition(account, diagnostics, QStringLiteral("message_or_scan_changed"));
+                complete(); return;
+            }
+            if (raw.isEmpty()) {
+                localSpamDisposition(account, diagnostics, QStringLiteral("full_body_unavailable_or_too_large"));
+                if (stats) { ++stats->failed; ++stats->bodyFailed; }
+                else localSpamStatus(account, tr("Full message unavailable or too large; mail left in place"));
+                complete(); return;
+            }
+            const auto fingerprint = LocalSpam::fingerprint(raw);
+            m_localSpam.submit(account, c, LocalSpam::Action::Scan, raw,
+                [this, connection, account, folder, c, h, id, alive, complete, fingerprint, manual, stats, diagnostics](const LocalSpam::Result &r) {
+                    if (!alive()) {
+                        localSpamDisposition(account, diagnostics, QStringLiteral("result_stale_or_scan_cancelled"));
+                        complete(); return;
+                    }
+                    // Even a partial failure has useful individual results;
+                    // it must not become an aggregate spam verdict.
+                    m_store.storeLocalSpamResults(account, fingerprint, r.results);
+                    if (stats) stats->record(r, c);
+                    else localSpamStatus(account, r.detail);
+                    if (r.verdict == LocalSpam::Verdict::Error) {
+                        localSpamDisposition(account, diagnostics, QStringLiteral("filter_error"));
+                        complete(); return;
+                    }
+                    const bool spam = r.verdict == LocalSpam::Verdict::Spam;
+                    if (!m_store.localSpamCandidate(account, folder, h.uid, id)) {
+                        if (stats && spam) ++stats->userCleared;
+                        localSpamDisposition(account, diagnostics, QStringLiteral("user_cleared_or_message_changed"));
+                        complete(); return;
+                    }
+                    const int score = spam ? SpamHeuristics::spamThreshold() : 0;
+                    m_store.setSpamVerdictIn(account, folder, h.uid, score,
+                        MessageListModel::SpamWithBody, r.detail);
+                    const bool active = account == accountKey() && connection == m_backend;
+                    if (active && m_selectedFolder == folder)
+                        m_messageModel.setSpamVerdict(h.uid, score, MessageListModel::SpamWithBody, r.detail, true);
+                    const bool protectedFolder = manual && (folder == c.folder
+                        || folder == trashFolderName() || listsRecipients(folder));
+                    if (!spam) {
+                        localSpamDisposition(account, diagnostics, QStringLiteral("not_spam"));
+                        complete(); return;
+                    }
+                    if (!c.autoMove) {
+                        localSpamDisposition(account, diagnostics, QStringLiteral("auto_move_disabled"));
+                        if (stats) ++stats->moveDisabled;
+                        complete(); return;
+                    }
+                    if (protectedFolder) {
+                        localSpamDisposition(account, diagnostics, QStringLiteral("protected_folder"));
+                        if (stats) ++stats->protectedFolder;
+                        complete(); return;
+                    }
+                    // The connected account has a live listing, which may be
+                    // newer than the cache (a newly created spam folder).
+                    const bool targetExists = active ? m_folderModel.selectableMailBoxes().contains(c.folder)
+                                                     : m_store.cachedFolders(account).contains(c.folder);
+                    if (!targetExists) {
+                        localSpamDisposition(account, diagnostics, QStringLiteral("missing_spam_folder"));
+                        if (stats) ++stats->missingTarget;
+                        complete(); return;
+                    }
+                    // Journal before hiding the row. A failed journal write
+                    // must not remove a message from view or send a MOVE.
+                    MailStore::JournalOp op;
+                    op.account = account;
+                    op.folder = folder;
+                    op.target = c.folder;
+                    op.op = QStringLiteral("move");
+                    op.uids = {h.uid};
+                    op.remoteIds = {id};
+                    op.id = m_store.appendJournalOp(op);
+                    if (!op.id) {
+                        localSpamDisposition(account, diagnostics, QStringLiteral("journal_write_failed"));
+                        if (stats) ++stats->journalFailed;
+                        else localSpamStatus(account, tr("Could not record spam move"));
+                        complete(); return;
+                    }
+                    if (stats) ++stats->queued;
+                    localSpamDisposition(account, diagnostics, QStringLiteral("move_queued"), op.id);
+                    m_store.softDeleteMessagesIn(account, folder, op.uids);
+                    if (active) {
+                        if (m_selectedFolder == folder) m_messageModel.removeByUids(op.uids);
+                        invalidateMissingBodies();
+                        refreshJournalCounts();
+                        scheduleUnreadRecount();
+                        drainJournal();
+                        complete();
+                    } else {
+                        // As in the native poll path, a failed move stays in
+                        // this account's journal for its next foreground run.
+                        auto once = std::make_shared<bool>(false);
+                        const auto finish = [once, complete] { if (!*once) { *once = true; complete(); } };
+                        QTimer::singleShot(30000, this, finish);
+                        connection->moveMessages(folder, op.remoteIds, op.target,
+                            [this, account, op, finish](MailBackend::Error e, const QString &message) {
+                                settleBackgroundSpamMove(account, op, e, message);
+                                finish();
+                            });
+                    }
+                }, diagnostics);
+        };
+        // A whole cached message is usable. Detached attachment stubs must be
+        // fetched in full; training and scanning use the same bytes.
+        const QByteArray cached = m_store.completeTrainingBody(account, folder, h.uid);
+        if (!cached.isEmpty()) body(cached);
+        else fetchLocalSpamBody(connection, folder, id, manual || account != accountKey(), body);
+    };
+    (*step)();
+}
+
+void MailClient::manualLocalSpam(const QVariantList &rows, LocalSpam::Action action, const QString &target)
+{
+    const QString account = accountKey(), folder = m_selectedFolder;
+    const auto c = LocalSpam::config(account);
+    const quint64 session = m_localSpamSession;
+    QPointer<MailBackend> backend = m_backend;
+    const bool ham = action == LocalSpam::Action::Ham;
+    // Capture identities now, before any asynchronous fetch or model mutation.
+    QList<QPair<qint64, QString>> messages;
+    QSet<qint64> seen;
+    for (const QVariant &v : rows) {
+        const int row = v.toInt();
+        const qint64 uid = m_messageModel.uidAt(row);
+        if (uid <= 0 || seen.contains(uid)) continue;
+        seen.insert(uid);
+        messages.append({uid, remoteIdOfRow(row, uid)});
+    }
+    for (const auto &msg : messages) {
+        const qint64 uid = msg.first;
+        const QString id = msg.second;
+        const QString key = localSpamMessageKey(account, folder, uid);
+        // Invalidate any earlier automatic decision about this message.
+        const quint64 token = ++m_localSpamSerial;
+        m_localSpamInFlight.insert(key, token);
+        if (!m_store.localSpamCandidate(account, folder, uid, id, true)) {
+            m_localSpamInFlight.remove(key); continue;
+        }
+        const int score = ham ? SpamHeuristics::UserNotSpamWeight : SpamHeuristics::spamThreshold();
+        const int state = ham ? MessageListModel::SpamUserCleared : MessageListModel::SpamWithBody;
+        const QString detail = ham ? tr("Manually marked not spam") : tr("Manually marked spam");
+        m_store.setSpamVerdictIn(account, folder, uid, score, state, detail);
+        m_messageModel.setSpamVerdict(uid, score, state, detail, true);
+        const auto diagnostics = LocalSpam::debugContext(folder, uid,
+            ham ? QStringLiteral("manual_ham") : QStringLiteral("manual_spam"));
+        const auto finish = [this, account, folder, target, uid, id, key, token, session, c, action, diagnostics](const QByteArray &raw) {
+            if (m_localSpamInFlight.value(key) != token) return;
+            m_localSpamInFlight.remove(key);
+            if (session != m_localSpamSession || account != accountKey() || LocalSpam::config(account) != c
+                || !m_store.localSpamCandidate(account, folder, uid, id, true)) {
+                localSpamStatus(account, tr("Account, message or settings changed; manual spam move cancelled"));
+                return;
+            }
+            if (c.learn) {
+                if (raw.isEmpty()) {
+                    localSpamDisposition(account, diagnostics, QStringLiteral("learning_body_unavailable"));
+                    localSpamStatus(account, tr("Message not available for learning; classification retained"));
+                } else m_localSpam.submit(account, c, action, raw,
+                    [this, account](const LocalSpam::Result &r) { localSpamStatus(account, r.detail); }, diagnostics);
+            } else localSpamDisposition(account, diagnostics, QStringLiteral("learning_disabled"));
+            if (target.isEmpty() || target == folder) return;
+            MailStore::JournalOp op;
+            op.account = account; op.folder = folder; op.target = target;
+            op.op = QStringLiteral("move"); op.uids = {uid}; op.remoteIds = {id};
+            op.id = m_store.appendJournalOp(op);
+            if (!op.id) {
+                localSpamDisposition(account, diagnostics, QStringLiteral("journal_write_failed"));
+                localSpamStatus(account, tr("Could not record manual spam move")); return;
+            }
+            localSpamDisposition(account, diagnostics, QStringLiteral("manual_move_queued"), op.id);
+            m_store.softDeleteMessagesIn(account, folder, op.uids);
+            if (folder == m_selectedFolder) m_messageModel.removeByUids(op.uids);
+            invalidateMissingBodies();
+            refreshJournalCounts();
+            scheduleUnreadRecount();
+            drainJournal();
+        };
+        if (!c.learn) { finish({}); continue; }
+        const QByteArray cached = m_store.completeTrainingBody(account, folder, uid);
+        if (!cached.isEmpty()) finish(cached);
+        else fetchLocalSpamBody(backend, folder, id, true, finish);
+    }
+}
+
+void MailClient::trainLocalSpamFolder(int index, const QString &folder, bool spam)
+{
+    bool local = false;
+    const QString account = m_accounts.storedKeyAt(index, &local);
+    const auto c = LocalSpam::config(account);
+    if (account.isEmpty() || local || !c.enabled || !c.learn || !LocalSpam::anyAvailable(c)
+        || !localSpamFolders(index).contains(folder) || m_localSpamTraining.contains(account)
+        || m_localSpamFolderScans.contains(account)) return;
+    // Explicit, bounded initial training only. No mass server fetches and no
+    // automatic assumptions that every message in Inbox or Junk is correct.
+    auto uids = std::make_shared<QList<qint64>>(m_store.completeTrainingUids(account, folder, 500));
+    const int total = uids->size();
+    if (total == 0) { localSpamStatus(account, tr("No complete cached messages available for training")); return; }
+    m_localSpamTraining.insert(account);
+    auto learned = std::make_shared<int>(0);
+    auto failed = std::make_shared<int>(0);
+    auto step = std::make_shared<std::function<void()>>();
+    std::weak_ptr<std::function<void()>> weakStep = step;
+    *step = [this, account, c, folder, spam, uids, learned, failed, total, weakStep] {
+        auto step = weakStep.lock();
+        if (!step) return;
+        if (uids->isEmpty() || LocalSpam::config(account) != c) {
+            m_localSpamTraining.remove(account);
+            localSpamStatus(account, tr("Training finished: %1 processed, %2 failed or unavailable").arg(*learned).arg(*failed));
+            return;
+        }
+        const qint64 uid = uids->takeFirst();
+        const QByteArray raw = m_store.completeTrainingBody(account, folder, uid);
+        localSpamStatus(account, tr("Training %1 of %2").arg(total - uids->size()).arg(total));
+        m_localSpam.submit(account, c, spam ? LocalSpam::Action::Spam : LocalSpam::Action::Ham, raw,
+            [this, step, learned, failed](const LocalSpam::Result &r) {
+                if (r.verdict == LocalSpam::Verdict::Learned) ++*learned; else ++*failed;
+                QTimer::singleShot(0, this, [step] { (*step)(); });
+            }, LocalSpam::debugContext(folder, uid, QStringLiteral("folder_training")));
+    };
+    (*step)();
+}
+
 void MailClient::markAsNotSpam(const QVariantList &rows)
 {
+    if (LocalSpam::config(accountKey()).enabled) {
+        QString inbox;
+        if (isJunkFolderKey(m_selectedFolder)) {
+            for (const QString &folder : m_folderModel.allMailBoxes()) {
+                if (m_backend && m_backend->isInboxFolder(folder)) { inbox = folder; break; }
+            }
+            if (inbox.isEmpty()) { Q_EMIT errorOccurred(tr("No Inbox found for the rescue")); return; }
+        }
+        manualLocalSpam(rows, LocalSpam::Action::Ham, inbox);
+        return;
+    }
     // In the junk folder this *is* the manual move out, reached by a different
     // gesture — so it goes through the same path rather than a second copy of
     // it. moveMessagesTo() already treats leaving the junk folder as the
@@ -5652,6 +6378,10 @@ void MailClient::markAsJunk(const QVariantList &rows)
         Q_EMIT errorOccurred(tr("No spam folder found on the server."));
         return;
     }
+    if (LocalSpam::config(accountKey()).enabled) {
+        manualLocalSpam(rows, LocalSpam::Action::Spam, junk);
+        return;
+    }
     if (m_selectedFolder == junk)
         return;
     // Withdraws any standing "not spam" for these senders first. The two
@@ -5698,7 +6428,22 @@ void MailClient::markAsJunk(const QVariantList &rows)
 void MailClient::autoFileSpamArrivals(const QString &folder,
                                       QList<MessageListModel::Header> &rows)
 {
-    autoFileSpamArrivalsIn(accountKey(), folder, rows);
+    const QString account = accountKey();
+    if (LocalSpam::config(account).enabled) {
+        // The arrival hook precedes the sync engine's cache upsert. Start on
+        // the next event-loop turn, after the row is safely present.
+        const quint64 session = m_localSpamSession;
+        QPointer<MailBackend> backend = m_backend;
+        QTimer::singleShot(0, this, [this, account, folder, rows, session, backend] {
+            if (!backend || backend != m_backend || session != m_localSpamSession || account != accountKey()) return;
+            scanLocalSpam(backend, account, folder, rows,
+                [this, account, session, backend] {
+                    return backend && backend == m_backend && account == accountKey() && session == m_localSpamSession;
+                }, [] {});
+        });
+        return;
+    }
+    autoFileSpamArrivalsIn(account, folder, rows);
 }
 
 MailStore::JournalOp MailClient::autoFileSpamArrivalsIn(const QString &account,
@@ -5706,7 +6451,7 @@ MailStore::JournalOp MailClient::autoFileSpamArrivalsIn(const QString &account,
                                                         QList<MessageListModel::Header> &rows)
 {
     MailStore::JournalOp op;
-    if (rows.isEmpty() || !AdvancedConfig::b("spam/autoMove"))
+    if (rows.isEmpty() || LocalSpam::config(account).enabled || !AdvancedConfig::b("spam/autoMove"))
         return op;
     const bool open = account == accountKey();
     // The same folder test scoresSpamIn() makes, against the account the
@@ -5788,6 +6533,7 @@ void MailClient::settleBackgroundSpamMove(const QString &account,
                                           const MailStore::JournalOp &op,
                                           MailBackend::Error error, const QString &message)
 {
+    localSpamMoveReply(account, op, error, true);
     // Success is the only reply acted on. Everything else — a refused move,
     // a missing mailbox, a dropped connection — is left to the account's own
     // drain when it is next opened, which has the retries, the rollback and
@@ -5818,7 +6564,7 @@ void MailClient::settleBackgroundSpamMove(const QString &account,
 
 void MailClient::autoFileSpamMessage(const QString &folder, qint64 uid)
 {
-    if (!AdvancedConfig::b("spam/autoMove") || uid <= 0)
+    if (LocalSpam::config(accountKey()).enabled || !AdvancedConfig::b("spam/autoMove") || uid <= 0)
         return;
     const QString junk = junkFolderName();
     if (junk.isEmpty() || isJunkFolderKey(folder))
@@ -5846,6 +6592,20 @@ void MailClient::moveMessagesTo(const QVariantList &rows, const QString &targetF
 {
     if (targetFolder.isEmpty() || targetFolder == m_selectedFolder)
         return;
+    const auto external = LocalSpam::config(accountKey());
+    if (external.enabled) {
+        const bool toJunk = targetFolder == external.folder;
+        const bool fromJunk = m_selectedFolder == external.folder;
+        if (toJunk && !fromJunk) { manualLocalSpam(rows, LocalSpam::Action::Spam, targetFolder); return; }
+        if (fromJunk && !toJunk && targetFolder != trashFolderName()
+            && !SpamHeuristics::folderNameLooksJunk(targetFolder)) {
+            manualLocalSpam(rows, LocalSpam::Action::Ham, targetFolder); return;
+        }
+        // Ordinary filing or moving spam to Trash is not training.
+        const int count = journalRemoval(rows, QStringLiteral("move"), targetFolder);
+        if (count > 0) setStatus(tr("%n moved to %1", "", count).arg(folderLeaf(targetFolder)));
+        return;
+    }
 
     // Taking a message *out* of the junk folder is the same statement as
     // pressing "Not spam", made with a different gesture, and it has to be
@@ -6573,7 +7333,7 @@ void MailClient::syncBackgroundFolders(MailBackend *backend, const QString &key,
                 if (folder != *current)
                     return;
                 QList<MessageListModel::Header> batch;
-                appendScoredHeaders(batch, folder, infos, authDomains);
+                appendScoredHeaders(batch, folder, infos, authDomains, key);
                 if (!*voided)
                     observeNotificationHeaders(backend, key, folder, infos, batch);
                 *rows += batch;
@@ -6673,7 +7433,7 @@ void MailClient::syncBackgroundFolders(MailBackend *backend, const QString &key,
         // inbox applies here (see autoFileSpamArrivals).
         const bool delta = cached > 0 && maxUid > 0;
         const auto stored = [this, backend, key, folder, rows, gen, myGen, weakNext, next,
-                             delta](MailBackend::Error error, const QString &) {
+                             delta, voided](MailBackend::Error error, const QString &) {
             // A fetch that outlived its deadline: the pass moved on, and rows
             // is already collecting the next folder's headers — storing it
             // under this folder's name would file mail in the wrong place.
@@ -6697,6 +7457,20 @@ void MailClient::syncBackgroundFolders(MailBackend *backend, const QString &key,
                 // list of an account that is not open has nothing to update.
                 ++m_cachedFolderRevision;
                 Q_EMIT cachedFoldersChanged();
+                if (delta && !*voided && LocalSpam::config(key).enabled && backend->isInboxFolder(folder)) {
+                    // Retire the header deadline: each body and external
+                    // process now has its own bounded deadline. Keep the
+                    // poll connection until the scan batch is finished.
+                    const quint64 scanGen = ++*gen;
+                    QPointer<MailBackend> guard = backend;
+                    scanLocalSpam(backend, key, folder, *rows,
+                        [this, key, gen, scanGen, voided, guard] {
+                            return guard && *gen == scanGen && !*voided && key != accountKey();
+                        }, [gen, scanGen, weakNext, guard] {
+                            if (guard && *gen == scanGen) if (const auto next = weakNext.lock()) (*next)();
+                        });
+                    return;
+                }
                 if (!filed.remoteIds.isEmpty()) {
                     // Sent on this poll's own connection, before the pass moves
                     // on: the account's journal is otherwise only replayed
@@ -6746,8 +7520,15 @@ void MailClient::sweepOldSpam()
     // and quietly eating part of it is not something an import should do.
     qCDebug(logTrace, "spam sweep: days=%d local=%d swept=%d connected=%d",
             m_spamRetentionDays, int(m_acct.local), int(m_spamSwept), int(connected()));
-    if (m_spamRetentionDays <= 0 || m_acct.local || m_spamSwept || !connected())
+    const auto external = LocalSpam::config(accountKey());
+    const int retentionDays = external.enabled ? external.retention : m_spamRetentionDays;
+    if (retentionDays <= 0 || m_acct.local || m_spamSwept || !connected())
         return;
+    // With an external filter, retention is opt-in and only moves to Trash.
+    // Do not permanently delete if Trash cannot be resolved.
+    if (external.enabled && (!LocalSpam::allAvailable(external) || trashFolderName().isEmpty()
+        || trashFolderName() == external.folder || m_backend->isInboxFolder(external.folder)
+        || listsRecipients(external.folder))) return;
     const QString junk = junkFolderName();
     if (junk.isEmpty()) {
         qCWarning(logTrace, "spam sweep: no spam folder among %lld mailboxes",
@@ -6756,7 +7537,7 @@ void MailClient::sweepOldSpam()
     }
     m_spamSwept = true;
     qCDebug(logTrace, "spam sweep: folder=%s older than %d days",
-            qUtf8Printable(junk), m_spamRetentionDays);
+            qUtf8Printable(junk), retentionDays);
 
     // Which messages are old is decided from the dates mailove already holds,
     // not from a server-side search.
@@ -6777,10 +7558,10 @@ void MailClient::sweepOldSpam()
     // Bounded by what has been synced: mail not yet in the cache is not
     // touched, and the next pass picks it up.
     const qint64 cutoff =
-        QDateTime::currentDateTimeUtc().addDays(-m_spamRetentionDays).toSecsSinceEpoch();
+        QDateTime::currentDateTimeUtc().addDays(-retentionDays).toSecsSinceEpoch();
     const QList<MailStore::AgedMessage> aged = m_store.messagesOlderThan(junk, cutoff);
     qCDebug(logTrace, "spam sweep: %lld cached messages older than %d days",
-            qint64(aged.size()), m_spamRetentionDays);
+            qint64(aged.size()), retentionDays);
     if (aged.isEmpty())
         return;
 
@@ -6795,7 +7576,12 @@ void MailClient::sweepOldSpam()
 
     // Cache rows go only once the server has confirmed, so a failure never
     // leaves mail on the server that mailove has forgotten.
-    const auto settle = [this, junk, uids](const QString &crumb) {
+    const QString sweepAccount = accountKey();
+    const quint64 sweepSession = m_localSpamSession;
+    const auto settle = [this, junk, uids, sweepAccount, sweepSession](const QString &crumb) {
+        // A reply from an old connection must never remove the same UID
+        // from the newly selected account or an invalidated mailbox.
+        if (sweepSession != m_localSpamSession || sweepAccount != accountKey()) return;
         m_store.removeMessages(junk, uids);
         if (m_selectedFolder == junk)
             m_messageModel.removeByUids(uids);
@@ -6812,7 +7598,7 @@ void MailClient::sweepOldSpam()
     // that is not queued behind the backfill — is a scheduling preference, and
     // scheduling is the backend's business, not this function's.
     const QString trash = trashFolderName();
-    if (!m_spamSkipTrash && !trash.isEmpty()) {
+    if ((external.enabled || !m_spamSkipTrash) && !trash.isEmpty()) {
         m_backend->moveMessages(junk, remoteIds, trash,
                                 [uids, settle](MailBackend::Error error,
                                                const QString &message) {
@@ -7254,6 +8040,7 @@ void MailClient::applySyncToken(const QString &folder, const QString &syncToken)
 
 void MailClient::applyFolderInvalidated(const QString &folder)
 {
+    ++m_localSpamSession;
     if (m_backend && m_backend->protocol() == MailBackend::Protocol::Jmap
         && m_backend->isInboxFolder(folder))
         m_inboxArrivalTracker.jmapPosition(accountKey(), QDateTime::currentMSecsSinceEpoch(), true);
@@ -8615,6 +9402,7 @@ void MailClient::finishJournalOp(const MailStore::JournalOp &op, MailBackend::Er
         return;
     m_journalBusy = false;
     m_journalInFlight = 0;
+    localSpamMoveReply(op.account.isEmpty() ? accountKey() : op.account, op, error, false);
 
     switch (error) {
     case MailBackend::Error::None:
@@ -10308,6 +11096,9 @@ void MailClient::presentMessage(const std::shared_ptr<KMime::Message> &message)
         harvestRecipients(msg, m_selectedFolder, ctx->m_uid);
     ctx->m_message = message; // keeps all parts alive
     ctx->m_raw = msg->encodedContent();
+    ctx->m_localSpamAccount = accountKey();
+    ctx->m_localSpamFingerprint = !ctx->m_raw.isEmpty() && ctx->m_raw.size() <= LocalSpam::maxMessage
+        ? LocalSpam::fingerprint(ctx->m_raw) : QByteArray();
     ctx->m_decrypted.reset();
     ctx->m_decryptJob = 0;
     ctx->m_cryptoState.clear();
@@ -10425,6 +11216,8 @@ MessageContext *MailClient::detachReading()
     ctx->m_htmlBody = src->m_htmlBody;
     ctx->m_textBody = src->m_textBody;
     ctx->m_raw = src->m_raw;
+    ctx->m_localSpamAccount = src->m_localSpamAccount;
+    ctx->m_localSpamFingerprint = src->m_localSpamFingerprint;
     ctx->m_uid = src->m_uid;
     // What makes this message *this* message: a uid is only unique within a
     // folder, and a folder name only within an account.

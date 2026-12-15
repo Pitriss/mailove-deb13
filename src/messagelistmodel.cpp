@@ -612,7 +612,7 @@ int MessageListModel::clearSpamFrom(const QString &address)
     return cleared;
 }
 
-void MessageListModel::setSpamVerdict(qint64 uid, int score, int state, const QString &detail)
+void MessageListModel::setSpamVerdict(qint64 uid, int score, int state, const QString &detail, bool external)
 {
     const auto it = m_byUid.constFind(uid);
     if (it == m_byUid.constEnd())
@@ -621,7 +621,7 @@ void MessageListModel::setSpamVerdict(qint64 uid, int score, int state, const QS
     // From SpamExempt upwards the verdict came from something a body-stage
     // re-score knows strictly less than: the known-correspondent exemption, or
     // the user's own answer.
-    if (h.spamState >= SpamExempt)
+    if (!external && h.spamState >= SpamExempt)
         return;
     h.spamScore = score;
     h.spamState = state;
