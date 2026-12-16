@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "localspam.h"
+#include "localspamledger.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
+#ifdef MAILOVE_LOCALSPAM_TEST_DIAGNOSTICS
+#include <QDebug>
+#endif
 #include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QDir>
@@ -15,8 +19,12 @@
 #include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QUuid>
+#include <cmath>
 #include <memory>
 #include <utility>
 
@@ -43,7 +51,6 @@ bool ensureDirs(const QString &account, const QString &engine = {})
         && (engine.isEmpty() || privateDir(LocalSpam::directory(account, engine)));
 }
 QString configFile(const QString &account) { return LocalSpam::directory(account) + "/settings.ini"; }
-QString ledgerFile(const QString &dir) { return dir + "/training.ini"; }
 QString debugSettingsFile(const QString &account) { return LocalSpam::directory(account) + "/debug.ini"; }
 bool regularOrAbsent(const QString &path)
 {
@@ -72,10 +79,174 @@ QString actionName(LocalSpam::Action action)
 }
 QString executable(const QString &name) { return QStandardPaths::findExecutable(name); }
 QString fixed(double d, int n) { return QString::number(d, 'f', n); }
+
+// The offline migration publishes the entire native-sqlite directory only
+// after verifying the exported and restored models. Its presence is a one-way
+// switch: never fall back to the old, now potentially stale model.
+bool nativeSqlite(const QString &dir)
+{
+    const QFileInfo info(dir + "/native-sqlite");
+    const QFileInfo marker(dir + "/native-sqlite-v1");
+    return info.exists() || info.isSymLink() || marker.exists() || marker.isSymLink();
+}
+QString modelDir(const QString &dir)
+{
+    return nativeSqlite(dir) ? dir + "/native-sqlite" : dir;
+}
+bool migrating(const QString &dir)
+{
+    const QFileInfo info(dir + "/native-sqlite-migration.lock");
+    return info.exists() || info.isSymLink();
+}
+bool sqliteFile(const QString &path)
+{
+    const QFileInfo info(path);
+    if (!info.isFile() || info.isSymLink()) return false;
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) && f.read(16) == QByteArray("SQLite format 3\0", 16);
+}
+// A fresh Bogofilter model is selected before its first native learning
+// operation. Only that explicit empty state may temporarily lack a wordlist.
+const QByteArray activeMarker = "backend=sqlite\n";
+const QByteArray emptyBogoMarker = "backend=sqlite\nuntrained=1\n";
+QByteArray nativeMarker(const QString &dir)
+{
+    const QFileInfo info(dir + "/native-sqlite-v1");
+    if (!info.isFile() || info.isSymLink() || info.size() > 128) return {};
+    QFile f(info.filePath());
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
+}
+bool writeNativeMarker(const QString &dir, const QByteArray &contents)
+{
+    const QString path = dir + "/native-sqlite-v1";
+    if (!regularOrAbsent(path)) return false;
+    QSaveFile f(path);
+    return f.open(QIODevice::WriteOnly)
+        && f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
+        && f.write(contents) == contents.size() && f.commit();
+}
+bool validNativeSqlite(const QString &dir, bool sa)
+{
+    if (!nativeSqlite(dir)) return true;
+    const QString model = modelDir(dir);
+    if (nativeMarker(dir) != activeMarker || !QFileInfo(model).isDir() || QFileInfo(model).isSymLink()) return false;
+    return sqliteFile(model + (sa ? "/bayes.sqlite" : "/wordlist.db"));
+}
+bool emptyNativeBogo(const QString &dir)
+{
+    const QString model = modelDir(dir);
+    return nativeMarker(dir) == emptyBogoMarker && QFileInfo(model).isDir()
+        && !QFileInfo(model).isSymLink()
+        && QDir(model).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot).isEmpty();
+}
+bool hasLegacyModel(const QString &dir, bool sa)
+{
+    const QStringList names = sa ? QStringList{"bayes", "bayes_*", "bayes.sqlite*"}
+        : QStringList{"wordlist.db*", "__db.*", "log.*"};
+    return !QDir(dir).entryList(names, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot).isEmpty();
+}
+#ifdef MAILOVE_LOCALSPAM_TEST_DIAGNOSTICS
+bool legacyFixture = false;
+#endif
+// The driver probe runs asynchronously, once per application process.
+// Installing a previously missing optional driver takes effect on restart.
+enum class DriverStatus { Unknown, Missing, Available };
+DriverStatus saSqliteDriver = DriverStatus::Unknown;
+bool legacyFixtureRequested()
+{
+#ifdef MAILOVE_LOCALSPAM_TEST_DIAGNOSTICS
+    return legacyFixture;
+#else
+    return false;
+#endif
+}
+bool preferNewSqlite(bool sa)
+{
+    if (legacyFixtureRequested()) return false;
+    return sa ? saSqliteDriver == DriverStatus::Available : !executable("bogofilter-sqlite").isEmpty();
+}
+bool createBayesSqlite(const QString &path)
+{
+    // Keep this native version-3 schema in sync with the offline converter.
+    // Use a separate short-lived Qt connection, not the mailstore connection.
+    static const char schema[] = R"SQL(
+CREATE TABLE bayes_expire(id INTEGER PRIMARY KEY, runtime INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE bayes_global_vars(variable TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+INSERT INTO bayes_global_vars VALUES('VERSION','3');
+CREATE TABLE bayes_seen(id INTEGER NOT NULL DEFAULT 0, msgid TEXT NOT NULL DEFAULT '' COLLATE BINARY,
+ flag TEXT NOT NULL DEFAULT '', PRIMARY KEY(id,msgid));
+CREATE TABLE bayes_token(id INTEGER NOT NULL DEFAULT 0, token TEXT NOT NULL DEFAULT '' COLLATE BINARY,
+ spam_count INTEGER NOT NULL DEFAULT 0, ham_count INTEGER NOT NULL DEFAULT 0,
+ atime INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(id,token));
+CREATE INDEX idx_id_atime ON bayes_token(id,atime);
+CREATE TABLE bayes_vars(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL DEFAULT '',
+ spam_count INTEGER NOT NULL DEFAULT 0, ham_count INTEGER NOT NULL DEFAULT 0,
+ token_count INTEGER NOT NULL DEFAULT 0, last_expire INTEGER NOT NULL DEFAULT 0,
+ last_atime_delta INTEGER NOT NULL DEFAULT 0, last_expire_reduce INTEGER NOT NULL DEFAULT 0,
+ oldest_token_age INTEGER NOT NULL DEFAULT 2147483647, newest_token_age INTEGER NOT NULL DEFAULT 0);
+CREATE UNIQUE INDEX idx_username ON bayes_vars(username);
+)SQL";
+    const QString connection = "mailove-native-init-" + QUuid::createUuid().toString(QUuid::Id128);
+    bool ok = false;
+    {
+        auto db = QSqlDatabase::addDatabase("QSQLITE", connection);
+        db.setDatabaseName(path);
+        if (db.open()) {
+            QSqlQuery q(db);
+            ok = q.exec("PRAGMA synchronous=FULL") && db.transaction();
+            for (const auto &statement : QString::fromLatin1(schema).split(';', Qt::SkipEmptyParts)) {
+                if (!ok) break;
+                if (!statement.trimmed().isEmpty()) ok = q.exec(statement.trimmed());
+            }
+            q.finish();
+            if (ok) ok = db.commit();
+            if (!ok) db.rollback();
+            if (ok) ok = q.exec("PRAGMA integrity_check") && q.next() && q.value(0).toString() == "ok";
+        }
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(connection);
+    return ok && QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner) && sqliteFile(path);
+}
+bool createNativeSqlite(const QString &dir, bool sa)
+{
+    if (nativeSqlite(dir) || migrating(dir) || hasLegacyModel(dir, sa)) return false;
+    QTemporaryDir stage(dir + "/.native-init-XXXXXX");
+    if (!stage.isValid()) return false;
+    if (sa && !createBayesSqlite(stage.path() + "/bayes.sqlite")) return false;
+    // Mark first, then rename the private staging directory. A crash between
+    // the two refuses fallback; it can never reopen an older legacy model.
+    return writeNativeMarker(dir, sa ? activeMarker : emptyBogoMarker)
+        && QDir().rename(stage.path(), dir + "/native-sqlite");
+}
+QString bogoProgram(const QString &dir)
+{
+    // Do not let Debian update-alternatives switch a migrated model back to
+    // Berkeley DB. For unmigrated accounts keep the existing command, unless
+    // we can identify the SQLite format directly.
+    if (nativeSqlite(dir) || sqliteFile(dir + "/wordlist.db"))
+        return executable("bogofilter-sqlite");
+    QFile wordlist(dir + "/wordlist.db");
+    if (QFileInfo(wordlist.fileName()).isSymLink()) return {};
+    if (wordlist.open(QIODevice::ReadOnly)) {
+        const auto header = wordlist.read(32);
+        const auto magic = header.mid(12, 4).toHex();
+        if (magic == "62310500" || magic == "00053162" || magic == "61150600" || magic == "00061561")
+            return executable("bogofilter-bdb");
+        if (header.startsWith("ToKyO CaBiNeT")) return executable("bogofilter-tokyocabinet");
+    }
+    const auto legacy = executable("bogofilter");
+    return legacy.isEmpty() && !QFileInfo::exists(wordlist.fileName()) ? executable("bogofilter-sqlite") : legacy;
+}
+
 }
 
 LocalSpam::LocalSpam(QObject *parent) : QObject(parent) {}
 LocalSpam::~LocalSpam() { stop(); }
+
+#ifdef MAILOVE_LOCALSPAM_TEST_DIAGNOSTICS
+void LocalSpam::useLegacyFixtureForTests(bool enabled) { legacyFixture = enabled; }
+#endif
 
 void LocalSpam::stop()
 {
@@ -189,7 +360,7 @@ bool LocalSpam::saveConfig(const QString &account, const Config &c)
 bool LocalSpam::available(const QString &engine)
 {
     if (engine == "spamassassin") return !executable("spamassassin").isEmpty() && !executable("sa-learn").isEmpty();
-    if (engine == "bogofilter") return !executable("bogofilter").isEmpty();
+    if (engine == "bogofilter") return !executable("bogofilter").isEmpty() || !executable("bogofilter-sqlite").isEmpty();
     return false;
 }
 
@@ -227,16 +398,8 @@ QVariantMap LocalSpam::availability()
 
 QVariantMap LocalSpam::statistics(const QString &account, const QString &engine)
 {
-    int spam = 0, ham = 0, uncertain = 0;
-    QSettings s(ledgerFile(directory(account, engine)), QSettings::IniFormat);
-    s.beginGroup("learned");
-    for (const QString &key : s.childKeys()) {
-        const int value = s.value(key).toInt();
-        if (value == 1) ++spam;
-        else if (value == 2) ++ham;
-        else if (value == -1) ++uncertain;
-    }
-    return {{"spam", spam}, {"ham", ham}, {"uncertain", uncertain}};
+    if (!supportedEngines().contains(engine)) return {{"available", false}};
+    return LocalSpamLedger::statistics(account, engine, directory(account, engine));
 }
 
 double LocalSpam::threshold(const Config &c, const QString &engine)
@@ -252,6 +415,81 @@ QByteArray LocalSpam::fingerprint(const QByteArray &raw)
     QByteArray canonical = raw;
     canonical.replace("\r\n", "\n");
     return QCryptographicHash::hash(canonical, QCryptographicHash::Sha256).toHex();
+}
+
+bool LocalSpam::recalculate(const QString &account, const Config &c, const QByteArray &fingerprint,
+                            const QVariantMap &stored, Result &result)
+{
+    result = {};
+    if (!c.enabled || c.engines.isEmpty() || account.isEmpty() || fingerprint.isEmpty()) return false;
+    Result projected;
+    QStringList details;
+    int spam = 0, ham = 0, manualHam = 0, manualSpam = 0;
+    for (const QString &engine : c.engines) {
+        if (!supportedEngines().contains(engine) || !available(engine)) return false;
+        auto item = stored.value(engine).toMap();
+        bool scoreOk = false, cutoffOk = false, revisionOk = false;
+        const double score = item.value("score").toDouble(&scoreOk);
+        const double oldCutoff = item.value("threshold").toDouble(&cutoffOk);
+        const qint64 revision = item.value("model_revision").toLongLong(&revisionOk);
+        const QString raw = item.value("raw_verdict").toString();
+        const QString generation = item.value("model_generation").toString();
+        if (!scoreOk || !cutoffOk || !revisionOk || revision < 0 || generation.isEmpty()
+            || !std::isfinite(score) || !std::isfinite(oldCutoff)
+            || (raw != "spam" && raw != "ham" && raw != "unsure")
+            || !item.contains("scanned_at") || item.value("scanned_at").toLongLong() <= 0) return false;
+        const QString dir = directory(account, engine);
+        if (!QFileInfo(dir).isDir() || QFileInfo(dir).isSymLink()) return false;
+        QLockFile lock(dir + "/operation.lock");
+        lock.setStaleLockTime(0);
+        if (!lock.tryLock(0) || migrating(dir)) return false;
+        if (!validNativeSqlite(dir, engine == "spamassassin")) return false;
+        if (engine == "bogofilter" && bogoProgram(dir).isEmpty()) return false;
+        LocalSpamLedger::Source source;
+        int prior = 0;
+        if (!LocalSpamLedger::currentSource(account, engine, dir, source)
+            || source.generation != generation || source.revision != revision
+            || !LocalSpamLedger::lookup(account, engine, fingerprint, prior) || prior == -1) return false;
+        const bool bogo = engine == "bogofilter";
+        if (bogo && (!QFileInfo(modelDir(dir) + "/wordlist.db").isFile() || score < 0 || score > 1)) return false;
+        if (!bogo && raw == "unsure") return false;
+        const double cutoff = threshold(c, engine);
+        QString verdict = raw;
+        if (std::abs(cutoff - oldCutoff) > 1e-8) {
+            // _SCORE_ is a formatted score; do not infer a verdict close to
+            // a new cutoff from a rounded value. Use the actual raw verdict
+            // when the cutoff is unchanged. Bogofilter -T uses six significant
+            // digits (%g), not six digits after the decimal point. The
+            // tolerance below is conservative throughout its [0,1] range.
+            const double tolerance = bogo ? 0.000001 : 0.05;
+            if (std::abs(score - cutoff) <= tolerance
+                || (bogo && std::abs(score - .45) <= tolerance)) return false;
+            verdict = score > cutoff ? "spam" : bogo && score > .45 ? "unsure" : "ham";
+        }
+        item.remove("manual_override");
+        QString detail = tr("Stored score %1 (recalculated; no new scan)").arg(fixed(score, bogo ? 6 : 2));
+        if (prior > 0) {
+            verdict = prior == 1 ? "spam" : "ham";
+            item.insert("manual_override", true);
+            if (prior == 1) { ++manualSpam; detail += tr(" (manually learned as spam)"); }
+            else { ++manualHam; detail += tr(" (manually learned as ham)"); }
+        }
+        if (verdict == "spam") ++spam;
+        else if (verdict == "ham") ++ham;
+        item.insert("verdict", verdict);
+        item.insert("threshold", cutoff);
+        item.insert("detail", detail);
+        item.insert("recalculated", true);
+        projected.results.insert(engine, item);
+        details.append(engineName(engine) + ": " + detail);
+    }
+    if (manualHam > 0) projected.verdict = manualSpam > 0 ? Verdict::Unsure : Verdict::Ham;
+    else if (spam >= c.requiredVotes()) projected.verdict = Verdict::Spam;
+    else if (ham == c.engines.size()) projected.verdict = Verdict::Ham;
+    else projected.verdict = Verdict::Unsure;
+    projected.detail = details.join(QLatin1Char('\n'));
+    result = std::move(projected);
+    return true;
 }
 
 QString LocalSpam::debugLogPath(const QString &account)
@@ -372,6 +610,9 @@ void LocalSpam::submit(const QString &account, const Config &c, Action action,
                     if (r.verdict == Verdict::Spam) ++batch->manualSpam;
                 }
                 if (r.score.isValid()) item.insert("score", r.score);
+                if (!r.rawVerdict.isEmpty()) item.insert("raw_verdict", r.rawVerdict);
+                if (r.modelRevision >= 0) item.insert("model_revision", r.modelRevision);
+                if (!r.modelGeneration.isEmpty()) item.insert("model_generation", r.modelGeneration);
                 batch->results.insert(engine, item);
                 batch->details.append(engineName(engine) + ": " + r.detail);
                 if (--batch->remaining != 0) return;
@@ -450,29 +691,91 @@ void LocalSpam::next()
         finish(std::move(j), {Verdict::Error, tr("Local spam database is busy")});
         return;
     }
-    const QString key = QStringLiteral("learned/") + QString::fromLatin1(fingerprint(j.raw));
-    auto ledger = std::make_shared<QSettings>(ledgerFile(dir), QSettings::IniFormat);
-    const int prior = ledger->value(key, 0).toInt();
-    if (ledger->status() != QSettings::NoError || (!learning && prior == -1)) {
+    bool pendingBogo = !sa && emptyNativeBogo(dir);
+    if (migrating(dir) || (pendingBogo && hasLegacyModel(dir, sa))
+        || (!pendingBogo && !validNativeSqlite(dir, sa))) {
         lock->unlock();
-        finish(std::move(j), {Verdict::Error, tr("Training state is unavailable or interrupted")});
+        finish(std::move(j), {Verdict::Error, tr("Native SQLite model is unavailable or migration is in progress")});
         return;
     }
-    if (!learning && !sa && !QFileInfo::exists(dir + "/wordlist.db")
-        && !QFileInfo::exists(ledgerFile(dir))) {
+    const auto key = fingerprint(j.raw);
+    LocalSpamLedger::Source source;
+    int prior = 0;
+    if (!LocalSpamLedger::initialize(j.account, j.engine, dir, source)
+        || !LocalSpamLedger::lookup(j.account, j.engine, key, prior) || prior == -1) {
         lock->unlock();
-        finish(std::move(j), {Verdict::Unsure, tr("Bogofilter needs initial spam and ham training; no wordlist yet")});
+        finish(std::move(j), {Verdict::Error, tr("Training state is unavailable or interrupted; restore the matching ledger and model before retrying")});
         return;
     }
+    // Choose SQLite only for a genuinely empty engine. Existing native files
+    // (even unrecognized ones) require explicit offline migration. The ledger
+    // must not indicate lost training or an interrupted first learning.
+    const bool fresh = !nativeSqlite(dir) && !hasLegacyModel(dir, sa);
+    if (fresh || pendingBogo || (!sa && !QFileInfo::exists(modelDir(dir) + "/wordlist.db"))) {
+        bool any = false;
+        if (!LocalSpamLedger::hasEntries(j.account, j.engine, any) || any || source.revision != 0) {
+            lock->unlock();
+            finish(std::move(j), {Verdict::Error, tr("Previously trained native spam model is unavailable")});
+            return;
+        }
+        if (!sa && !learning) {
+            lock->unlock();
+            finish(std::move(j), {Verdict::Unsure, tr("Bogofilter needs initial spam and ham training; no wordlist yet")});
+            return;
+        }
+        if (fresh && sa && !legacyFixtureRequested() && saSqliteDriver == DriverStatus::Unknown) {
+            // Do not block the GUI or journal learning just to discover an
+            // absent optional Perl driver. Revalidate this queued job after
+            // the probe; it has not started processing message data yet.
+            const QString perl = executable("perl");
+            if (perl.isEmpty()) saSqliteDriver = DriverStatus::Missing;
+            else {
+                auto *probe = new QProcess(this);
+                auto *timer = new QTimer(probe);
+                timer->setSingleShot(true);
+                probe->setStandardOutputFile(QProcess::nullDevice());
+                probe->setStandardErrorFile(QProcess::nullDevice());
+                probe->setProgram(perl);
+                probe->setArguments({"-T", "-MDBI", "-MDBD::SQLite", "-MMail::SpamAssassin",
+                    "-MMail::SpamAssassin::BayesStore::SQL", "-e", "1"});
+                auto ended = std::make_shared<bool>(false);
+                auto done = [this, probe, timer, ended, lock, j = std::move(j)](bool ok) mutable {
+                    if (*ended) return;
+                    *ended = true;
+                    timer->stop();
+                    saSqliteDriver = ok ? DriverStatus::Available : DriverStatus::Missing;
+                    lock->unlock();
+                    probe->deleteLater();
+                    m_jobs.prepend(std::move(j));
+                    m_running = false;
+                    QTimer::singleShot(0, this, [this] { if (!m_running) next(); });
+                };
+                connect(probe, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), probe,
+                    [done](int code, QProcess::ExitStatus status) mutable { done(status == QProcess::NormalExit && code == 0); });
+                connect(probe, &QProcess::errorOccurred, probe, [done](QProcess::ProcessError error) mutable {
+                    if (error == QProcess::FailedToStart) done(false);
+                });
+                connect(timer, &QTimer::timeout, probe, [probe] { probe->kill(); });
+                timer->start(3000);
+                probe->start();
+                return;
+            }
+        }
+        if (fresh && preferNewSqlite(sa)) {
+            if (!createNativeSqlite(dir, sa)) {
+                lock->unlock();
+                finish(std::move(j), {Verdict::Error, tr("Cannot initialize a private SQLite spam model")});
+                return;
+            }
+            pendingBogo = !sa;
+        }
+    }
+    const QString model = modelDir(dir);
+    const bool sqlite = nativeSqlite(dir);
     const int wanted = j.action == Action::Spam ? 1 : 2;
     if (learning && prior == wanted) {
         lock->unlock();
         finish(std::move(j), {Verdict::Learned, tr("Message already learned")});
-        return;
-    }
-    if (learning && !sa && prior == -1) {
-        lock->unlock();
-        finish(std::move(j), {Verdict::Error, tr("Previous Bogofilter learning interrupted; refusing a duplicate update")});
         return;
     }
     QString program;
@@ -490,10 +793,20 @@ void LocalSpam::next()
             return;
         }
         args = {"--local", "--prefspath", prefs,
-                "--cf", "bayes_store_module Mail::SpamAssassin::BayesStore::DBM",
-                "--cf", "bayes_path " + dir + "/bayes",
                 "--cf", "use_bayes 1", "--cf", "bayes_auto_learn 0",
                 "--cf", "use_auto_whitelist 0", "--cf", "use_txrep 0"};
+        if (sqlite) {
+            // Fixed relative DSN; the child has the model directory as cwd.
+            // No account name, password or user-provided SQL in the DSN.
+            args << "--cf" << "bayes_store_module Mail::SpamAssassin::BayesStore::SQL"
+                 << "--cf" << "bayes_sql_dsn DBI:SQLite:dbname=bayes.sqlite"
+                 << "--cf" << "bayes_sql_username mailove" << "--cf" << "bayes_sql_password none"
+                 << "--cf" << "bayes_sql_override_username mailove"
+                 << "--cf" << "bayes_auto_expire 0";
+        } else {
+            args << "--cf" << "bayes_store_module Mail::SpamAssassin::BayesStore::DBM"
+                 << "--cf" << ("bayes_path " + dir + "/bayes");
+        }
         if (learning) {
             program = executable("sa-learn");
             args << (wanted == 1 ? "--spam" : "--ham") << "--max-size" << "0";
@@ -504,26 +817,60 @@ void LocalSpam::next()
                  << ("add_header all Mailove-Result " + nonce + " _YESNO_ _SCORE_");
         }
     } else {
-        program = executable("bogofilter");
-        args = {"-C", "-d", dir};
+        program = bogoProgram(dir);
+        args = {"-C", "-d", model};
         if (learning) {
             args << (wanted == 1 ? (prior == 2 ? "-Ns" : "-s") : (prior == 1 ? "-Sn" : "-n"));
-            // Bogofilter cannot deduplicate. An interrupted mutation has an
-            // unknown outcome: refuse replay instead of decrementing counts
-            // for a sample that may never have been registered.
-            ledger->setValue(key, -1);
-            ledger->sync();
-            if (ledger->status() != QSettings::NoError) {
-                lock->unlock();
-                finish(std::move(j), {Verdict::Error, tr("Cannot journal Bogofilter learning")});
-                return;
-            }
         } else {
             args << "-T" << "-o" << (fixed(threshold(j.config, j.engine), 6) + ",0.45");
         }
     }
+    if (sqlite && sa && !program.isEmpty()) {
+        // Both Debian tools are Perl programs. Require the local SQL driver
+        // at process startup instead of silently scanning without Bayes.
+        // The generic SQL store's text SUBSTR corrupts binary tokens on
+        // SQLite (NUL or multibyte sequences). Use exact bytes in this process
+        // only, both when reading learned tokens and when exporting them.
+        // Keep this wrapper in sync with packaging/migrate-spam-sqlite.py.
+        const QString runner = QString::fromLatin1(R"PERL(
+my $script = shift @ARGV;
+($script) = $script =~ m{\A(/[^\0\r\n]+)\z} or die "Invalid tool path";
+$0 = $script;
+require Mail::SpamAssassin;
+require Mail::SpamAssassin::BayesStore::SQL;
+{
+    no warnings 'redefine';
+    *Mail::SpamAssassin::BayesStore::SQL::_token_select_string = sub { 'CAST(token AS BLOB)' };
+}
+$! = 0;
+my $result = do $script;
+die $@ if $@;
+die "Could not run SpamAssassin tool: $!" unless defined $result;
+exit 0;
+)PERL");
+        args.prepend(program);
+        args.prepend(QStringLiteral("--"));
+        args.prepend(runner);
+        args.prepend(QStringLiteral("-e"));
+        args.prepend(QStringLiteral("-MDBD::SQLite"));
+        args.prepend(QStringLiteral("-MDBI"));
+        args.prepend(QStringLiteral("-T")); // sa-learn and spamassassin use taint mode
+        program = executable("perl");
+    }
+    if (program.isEmpty()) {
+        lock->unlock();
+        finish(std::move(j), {Verdict::Error, tr("Required native spam filter executable is unavailable")});
+        return;
+    }
+    // A native model update and our SQL commit cannot be one transaction.
+    // Record a durable intent for either engine before it can modify its model.
+    if (learning && !LocalSpamLedger::beginLearning(j.account, j.engine, source, key, prior, wanted)) {
+        lock->unlock();
+        finish(std::move(j), {Verdict::Error, tr("Cannot journal local filter learning")});
+        return;
+    }
     auto *p = new QProcess(this);
-    p->setWorkingDirectory(dir);
+    p->setWorkingDirectory(model);
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     env.insert("LC_ALL", "C");
     env.insert("HOME", dir);
@@ -532,20 +879,34 @@ void LocalSpam::next()
     p->setArguments(args);
     auto output = std::make_shared<QByteArray>();
     auto ended = std::make_shared<bool>(false);
+    auto sqlErrors = std::make_shared<QByteArray>();
+    auto sqlOverflow = std::make_shared<bool>(false);
     auto timedOut = std::make_shared<bool>(false);
     auto timer = new QTimer(p);
     timer->setSingleShot(true);
-    auto read = [p, output] {
+    auto read = [p, output, sqlite, sa, sqlErrors, sqlOverflow] {
         const QByteArray data = p->readAllStandardOutput();
         // Need only the result header, not a second copy of the entire mail.
         if (output->size() < 256 * 1024) output->append(data.left(256 * 1024 - output->size()));
-        p->readAllStandardError(); // never expose mail/rule output in logs
+        const QByteArray errors = p->readAllStandardError(); // never expose mail/rule output in logs
+#ifdef MAILOVE_LOCALSPAM_TEST_DIAGNOSTICS
+        // This is compiled only into localspamtest, whose mail and databases
+        // are synthetic. Do not change the production logging policy.
+        if (sqlite && !errors.isEmpty())
+            qWarning().noquote() << "Synthetic native stderr (" << (sa ? "SpamAssassin" : "Bogofilter")
+                                 << "):" << QString::fromLocal8Bit(errors.left(8192));
+#endif
+        if (sqlite && sa && !errors.isEmpty()) {
+            // Retain a bounded diagnostic buffer only until the process exits.
+            if (sqlErrors->size() + errors.size() > 64 * 1024) *sqlOverflow = true;
+            else sqlErrors->append(errors);
+        }
     };
     connect(p, &QProcess::readyReadStandardOutput, p, read);
     connect(p, &QProcess::readyReadStandardError, p, read);
     const QByteArray input = j.raw;
-    auto end = [this, p, timer, ended, timedOut, output, read, lock, ledger, key, wanted, sa, learning,
-                      nonce, prior, j = std::move(j)](int code, bool normal) mutable {
+    auto end = [this, p, timer, ended, timedOut, output, read, lock, source, key, wanted, sa, learning, sqlErrors, sqlOverflow,
+                      nonce, prior, pendingBogo, dir, model, j = std::move(j)](int code, bool normal) mutable {
         if (*ended) return;
         *ended = true;
         timer->stop();
@@ -557,10 +918,23 @@ void LocalSpam::next()
         // legitimately learns zero tokens, but must have examined the input.
         const bool examined = !sa || QRegularExpression(R"(\([1-9][0-9]* message\(s\) examined\))")
             .match(QString::fromLatin1(*output)).hasMatch();
-        if (normal && learning && code == 0 && examined) {
-            ledger->setValue(key, wanted);
-            ledger->sync();
-            if (ledger->status() == QSettings::NoError) r = {Verdict::Learned, tr("Message learned")};
+        const QByteArray lower = sqlErrors->toLower();
+        if (*sqlOverflow || lower.contains("dbd::sqlite") || lower.contains("dbi connect")
+            || lower.contains("bayes: sql") || lower.contains("bayesstore::sql")
+            || lower.contains("database is locked") || lower.contains("no such table")
+            || (lower.contains("bayes:") && (lower.contains("failed") || lower.contains("unable to")
+                || lower.contains("cannot") || lower.contains("not available")))) {
+            r.detail = tr("SpamAssassin SQLite database or driver reported an error");
+        } else if (normal && learning && code == 0 && examined) {
+            // The first native SQLite Bogofilter learning creates its own
+            // wordlist and metadata. Do not confirm the intent until that
+            // file exists and the activation marker is finalized.
+            if (pendingBogo && (!sqliteFile(model + "/wordlist.db")
+                || !QFile::setPermissions(model + "/wordlist.db", QFileDevice::ReadOwner | QFileDevice::WriteOwner)
+                || !writeNativeMarker(dir, activeMarker)))
+                r.detail = tr("Initial SQLite Bogofilter wordlist could not be activated");
+            else if (LocalSpamLedger::finishLearning(j.account, j.engine, source, key, wanted))
+                r = {Verdict::Learned, tr("Message learned")};
             else r.detail = tr("Learning succeeded but its ledger could not be saved");
         } else if (normal && !learning && sa && code == 0) {
             r.detail = tr("SpamAssassin did not return a valid result header (exit 0)");
@@ -578,12 +952,30 @@ void LocalSpam::next()
                 ? Verdict::Spam : Verdict::Ham, tr("Score %1").arg(fixed(score, 2)), score};
         } else if (normal && !learning && !sa && code >= 0 && code <= 2) {
             r.detail = tr("Bogofilter returned an invalid score or verdict (exit %1)").arg(code);
-            const auto m = QRegularExpression("^([SHU])\\s+([0-9.]+)\\s*$").match(QString::fromLatin1(*output));
-            if (m.hasMatch() && ((code == 0 && m.captured(1) == "S") || (code == 1 && m.captured(1) == "H")
-                || (code == 2 && m.captured(1) == "U"))) {
+            // bogofilter -T uses %1.1c %-8.6g. Very small legitimate HAM
+            // probabilities can therefore be printed in scientific notation.
+            // Accept exactly one record and validate the numeric conversion,
+            // probability range and agreement with the native exit status.
+            static const QRegularExpression re(QStringLiteral(
+                R"(\A([SHU])[ \t]+((?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)[ \t\r\n]*\z)"));
+            const auto m = re.match(QString::fromLatin1(*output));
+            bool ok = false;
+            const double score = m.captured(2).toDouble(&ok);
+            if (m.hasMatch() && ok && std::isfinite(score) && score >= 0.0 && score <= 1.0
+                && ((code == 0 && m.captured(1) == "S") || (code == 1 && m.captured(1) == "H")
+                    || (code == 2 && m.captured(1) == "U"))) {
                 r = {code == 0 ? Verdict::Spam : code == 1 ? Verdict::Ham : Verdict::Unsure,
-                     tr("Score %1").arg(m.captured(2)), m.captured(2).toDouble()};
+                     tr("Score %1").arg(m.captured(2)), score};
             }
+#ifdef MAILOVE_LOCALSPAM_TEST_DIAGNOSTICS
+            if (r.verdict == Verdict::Error)
+                qWarning() << "Synthetic Bogofilter rejected stdout (exit" << code << "):" << output->left(256);
+#endif
+        }
+        if (!learning) {
+            r.rawVerdict = verdictName(r.verdict);
+            r.modelGeneration = source.generation;
+            r.modelRevision = source.revision;
         }
         // Preserve the actual classifier score even when a prior explicit
         // user decision overrides it. Never fabricate a numeric score.

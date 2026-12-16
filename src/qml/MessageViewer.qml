@@ -1227,18 +1227,20 @@ ColumnLayout {
                     required property var modelData
                     Layout.alignment: Qt.AlignBaseline
                     font.pointSize: Kirigami.Theme.smallFont.pointSize
-                    font.bold: modelData.verdict === "spam"
-                    color: modelData.verdict === "spam" ? Kirigami.Theme.negativeTextColor
+                    font.bold: !modelData.historical && modelData.verdict === "spam"
+                    color: modelData.historical ? Kirigami.Theme.textColor
+                         : modelData.verdict === "spam" ? Kirigami.Theme.negativeTextColor
                          : modelData.verdict === "ham" ? Kirigami.Theme.positiveTextColor
                          : Kirigami.Theme.textColor
                     text: modelData.name + ": " + (modelData.score !== undefined
                         ? Number(modelData.score).toFixed(modelData.precision)
                         : modelData.verdict === "error" ? "error"
                         : modelData.verdict === "unsure" ? "unsure" : "not scanned")
+                        + (modelData.historical ? " (old)" : "")
                     HoverHandler { id: spamScoreHover }
                     HoverToolTip {
                         hover: spamScoreHover
-                        text: (modelData.score !== undefined ? "Last scan: " : "") + modelData.detail + "\nSpam cutoff: "
+                        text: (modelData.recalculated ? "Cached projection: " : modelData.score !== undefined ? "Last scan: " : "") + modelData.detail + "\nSpam cutoff: "
                             + Number(modelData.threshold).toFixed(modelData.precision)
                             + "\nVerdict: " + modelData.verdict
                     }

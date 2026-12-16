@@ -32,6 +32,100 @@ application work.
 
 ## Unreleased
 
+- Accelerate SpamAssassin's native SQL restore by using memory journaling and
+  disabling synchronous flushes on the disposable SQLite candidate only.
+  Apply the settings to each restore connection and verify they took effect.
+  Keep standard native export verification, integrity checking, durable staging
+  and activation unchanged. Extend the isolated native round trip to 47,155
+  synthetic tokens; never change active model or mail database durability.
+
+- Add an explicit per-command timeout to the offline native spam model
+  migrator (default 600 seconds). Report account hash prefix, engine,
+  conversion phase, elapsed time and aggregate export counts; emit a heartbeat
+  every 30 seconds without exposing native dumps. Terminate the isolated child
+  process group on timeout/interruption before discarding the candidate. Keep
+  verified activation and existing model safeguards unchanged; completed models
+  are skipped on retry.
+
+- Parse Bogofilter's native six-significant-digit terse output, including
+  scientific notation for very small HAM scores. Require a finite probability
+  in [0,1] and agreement between the returned class and exit status; reject
+  malformed or multiple records. Cover valid and invalid formats in the fake
+  engine tests and expose rejected stdout only in synthetic test builds.
+
+- Initialize the SQLite training schema on MailStore open, before any filter
+  job. Keep native training and legacy INI import lazy. Distinguish an
+  unprepared production database from the isolated test database in the
+  offline migrator. Strengthen the real-engine integration test to report
+  ledger generation/revision and each synthetic HAM/SPAM classification after
+  migration. Raw native stderr diagnostics are compiled only into the isolated
+  localspamtest target, never the desktop application's logs.
+
+- Preserve Bogofilter's non-count metadata (.WORDLIST_VERSION and .ROBX)
+  which bogoutil 1.2.5 omits during text import. Restore only these missing
+  records using the verified native SQLite BLOB layout and byte order; keep
+  absent timestamps absent with -y 0. Require exact native re-export equality
+  for every key, count and date, and report only aggregate mismatch counts.
+
+- Isolate native classifier conversion in a disposable candidate directory.
+  Stage only a verified standalone SQLite snapshot via the backup API, so
+  tool-generated HOME directories and caches do not block migration or become
+  part of the active model. Preserve committed WAL data, reject unsafe model
+  paths and keep activation and original-model safeguards unchanged.
+
+- Preserve binary Bayes tokens in the generic SpamAssassin SQL store by using
+  a byte-exact SQL projection in the Mailove child process. Do not modify the
+  system Perl module. Test NUL and multibyte tokens with a native round trip
+  and identify invalid dump records without exposing learned data.
+
+- Prefer native SQLite for genuinely new SpamAssassin and Bogofilter models
+  when their optional local SQL dependencies are present. Initialize an empty
+  version-3 Bayes schema in a separate connection; let Bogofilter create its
+  native metadata on first training. Probe the Perl driver asynchronously;
+  preserve legacy cold-start compatibility if the optional SQL dependencies
+  are absent. Do not auto-convert existing DBM/BDB models or recreate lost
+  active models. A pending first-learning marker allows only a genuinely empty
+  Bogofilter directory with an intact revision-zero ledger to be initialized.
+  Test fresh SQLite use separately from the isolated legacy conversion fixture.
+
+- Support explicitly migrated native SQLite models for SpamAssassin Bayes and
+  Bogofilter. Keep the model files per account/engine and separate from the
+  Mailove mail database to avoid external classifier writes contending with
+  message sync. `packaging/migrate-spam-sqlite.py` is an offline migration
+  utility: export from a private copy, import into an empty SQLite model,
+  compare learned counts/tokens/seen records (Bogofilter includes dates), and
+  check SQLite integrity before activation. Retain the old model and advance
+  the Mailove model revision to invalidate pre-migration projections. Refuse
+  incomplete migrations or missing active native models rather than silently
+  falling back. Run the synthetic real-engine self-test before actual data
+  migration. No automatic migration or service installation at startup.
+
+- Preserve historic per-engine scores across policy changes and engine
+  selection. Add explicit stored-score recalculation for selected messages,
+  folders and unread messages. Project only complete numeric results with
+  matching local learning generations/revisions, respecting current explicit
+  labels and quorum. Skip ambiguous rounded scores and unavailable results.
+  This is mark-only, with no external process, body download, training or
+  filing. Keep original scan timestamps and cutoffs; ordinary Find spam still
+  runs the classifiers. Label historic results in the viewer when a current
+  projection cannot be made. External rule/model changes outside Mailove are
+  not tracked yet: use a real scan after changing them.
+
+- Move local spam training bookkeeping from per-engine INI ledgers into typed
+  tables in the existing `mailove.db`. Migrate legacy labels (including
+  interrupted operations) once per account/engine without changing the native
+  classifier model; keep the original INI untouched. A private generation
+  marker refuses a stale re-import if the SQL ledger goes missing. Commit the
+  training intent durably before invoking either external classifier and retain
+  uncertain intents instead of replaying them. Store individual filter results
+  in typed SQL rows, preserving missing scores and separating raw and effective
+  verdicts, scan time and learning-model revision. Import the old JSON cache
+  transactionally without inventing metadata. Do not file on a failed result
+  write and prevent cache compaction from racing active local spam work.
+  Settings and rotating text diagnostics remain unchanged. This is the storage
+  foundation: model-format migration, persistent scan queues and legacy
+  heuristic isolation are subsequent work.
+
 ## Released changes
 
 ### v3.10.0 - Local spam filtering

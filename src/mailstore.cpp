@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 #include "mailstore.h"
+#include "localspamschema.h"
 
 #include "advancedconfig.h"
 
@@ -22,6 +23,7 @@
 #include <QStandardPaths>
 
 #include <cstdio>
+#include <cmath>
 #include <QThread>
 
 /// Cache migrations, on the console. Deliberately its own category and
@@ -73,6 +75,78 @@ void markMigrationDone(const QSqlDatabase &db, const QString &flag)
     q.prepare(QStringLiteral("INSERT OR IGNORE INTO meta_flags (flag) VALUES (?)"));
     q.addBindValue(flag);
     q.exec();
+}
+
+// The previous JSON cache is kept for migration. New rows are typed, with a
+// nullable score (an abstention/error is never fabricated as zero). A legacy
+// result has no timestamp or model identity and must not be used as evidence
+// for a future cached-score-only decision.
+const QString spamResultsMigration = QStringLiteral("spam_filter_results_v1");
+
+bool writeSpamResultRows(const QSqlDatabase &db, const QString &account,
+                         const QString &fingerprint, const QVariantMap &results,
+                         const QVariant &scannedAt)
+{
+    QSqlQuery q(db);
+    if (!q.prepare(QStringLiteral("INSERT OR REPLACE INTO spam_filter_results("
+                    "account,fingerprint,engine,score,threshold,verdict,detail,manual_override,"
+                    "raw_verdict,model_generation,model_revision,scanned_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"))) return false;
+    for (auto i = results.cbegin(); i != results.cend(); ++i) {
+        const auto item = i.value().toMap();
+        const QString verdict = item.value("verdict").toString();
+        if (i.key().isEmpty() || (verdict != "spam" && verdict != "ham" && verdict != "unsure"
+            && verdict != "error" && verdict != "learned")) return false;
+        q.bindValue(0, account); q.bindValue(1, fingerprint); q.bindValue(2, i.key());
+        for (const auto &field : {QStringLiteral("score"), QStringLiteral("threshold")}) {
+            QVariant value;
+            if (item.contains(field) && !item.value(field).isNull()) {
+                bool valid = false;
+                const double number = item.value(field).toDouble(&valid);
+                if (!valid || !std::isfinite(number)) return false;
+                value = number;
+            }
+            q.bindValue(field == "score" ? 3 : 4, value);
+        }
+        q.bindValue(5, verdict); q.bindValue(6, item.value("detail", QStringLiteral("")));
+        q.bindValue(7, item.value("manual_override", false).toBool() ? 1 : 0);
+        q.bindValue(8, item.value("raw_verdict")); q.bindValue(9, item.value("model_generation"));
+        q.bindValue(10, item.value("model_revision")); q.bindValue(11, scannedAt);
+        if (!q.exec()) return false;
+    }
+    return true;
+}
+
+bool migrateSpamResults(QSqlDatabase db)
+{
+    if (migrationDone(db, spamResultsMigration)) return true;
+    if (!db.transaction()) return false;
+    const bool ok = [&] {
+        QSqlQuery q(db);
+        if (!q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS spam_filter_results ("
+                    "account TEXT NOT NULL, fingerprint TEXT NOT NULL, engine TEXT NOT NULL,"
+                    "score REAL, threshold REAL, verdict TEXT NOT NULL, detail TEXT NOT NULL,"
+                    "manual_override INTEGER NOT NULL DEFAULT 0, raw_verdict TEXT, model_generation TEXT,"
+                    "model_revision INTEGER, scanned_at INTEGER, PRIMARY KEY(account,fingerprint,engine))"))
+            || !q.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS idx_spam_filter_results_verdict "
+                    "ON spam_filter_results(account,engine,verdict)"))) return false;
+        q.setForwardOnly(true);
+        if (!q.exec(QStringLiteral("SELECT account,fingerprint,results FROM local_spam_results"))) return false;
+        while (q.next()) {
+            QJsonParseError error;
+            const auto json = QJsonDocument::fromJson(q.value(2).toByteArray(), &error);
+            if (error.error != QJsonParseError::NoError || !json.isObject()
+                || !writeSpamResultRows(db, q.value(0).toString(), q.value(1).toString(),
+                                        json.object().toVariantMap(), QVariant())) return false;
+        }
+        if (q.lastError().isValid()) return false;
+        q.finish();
+        if (!q.prepare(QStringLiteral("INSERT INTO meta_flags(flag) VALUES(?)"))) return false;
+        q.addBindValue(spamResultsMigration);
+        return q.exec();
+    }();
+    if (ok && db.commit()) return true;
+    db.rollback();
+    return false;
 }
 
 /// Whether \a name is a table in the cache. Only the migration worker needs
@@ -197,6 +271,10 @@ bool MailStore::open()
 
     // Gates every one-time migration below, so create it before the first one.
     q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS meta_flags (flag TEXT PRIMARY KEY)"));
+    if (!LocalSpamSchema::ensure(m_db))
+        qWarning() << "mailstore: local spam training schema initialization failed";
+    if (!migrateSpamResults(m_db))
+        qWarning() << "mailstore: local spam result migration failed; automatic local spam filing disabled";
     // Resumable progress for migrations too long to finish in one run.
     q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS meta_values ("
                           " key TEXT PRIMARY KEY, value TEXT)"));
@@ -1905,36 +1983,61 @@ void MailStore::resetLocalSpamVerdicts(const QString &account)
     q.exec();
 }
 
-void MailStore::storeLocalSpamResults(const QString &account, const QByteArray &fingerprint,
+bool MailStore::storeLocalSpamResults(const QString &account, const QByteArray &fingerprint,
                                      const QVariantMap &results)
 {
-    if (!m_db.isOpen() || account.isEmpty() || fingerprint.isEmpty() || results.isEmpty()) return;
-    QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("INSERT OR REPLACE INTO local_spam_results(account,fingerprint,results) VALUES (?,?,?)"));
-    q.addBindValue(account);
-    q.addBindValue(QString::fromLatin1(fingerprint));
-    q.addBindValue(QString::fromUtf8(QJsonDocument::fromVariant(results).toJson(QJsonDocument::Compact)));
-    q.exec();
+    if (!m_db.isOpen() || account.isEmpty() || fingerprint.isEmpty() || results.isEmpty()
+        || !migrationDone(m_db, spamResultsMigration) || !m_db.transaction()) return false;
+    const QString key = QString::fromLatin1(fingerprint);
+    // Only replace rows for engines that actually answered this scan. A
+    // disabled engine's historic score remains available if it is enabled later.
+    const bool ok = writeSpamResultRows(m_db, account, key, results, QDateTime::currentSecsSinceEpoch());
+    if (ok && m_db.commit()) return true;
+    m_db.rollback();
+    return false;
 }
 
 QVariantMap MailStore::localSpamResults(const QString &account, const QByteArray &fingerprint)
 {
-    if (!m_db.isOpen() || account.isEmpty() || fingerprint.isEmpty()) return {};
+    if (!m_db.isOpen() || account.isEmpty() || fingerprint.isEmpty()
+        || !migrationDone(m_db, spamResultsMigration)) return {};
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT results FROM local_spam_results WHERE account=? AND fingerprint=?"));
+    q.prepare(QStringLiteral("SELECT engine,score,threshold,verdict,detail,manual_override,"
+                             "raw_verdict,model_generation,model_revision,scanned_at FROM spam_filter_results"
+                             " WHERE account=? AND fingerprint=?"));
     q.addBindValue(account);
     q.addBindValue(QString::fromLatin1(fingerprint));
-    if (!q.exec() || !q.next()) return {};
-    return QJsonDocument::fromJson(q.value(0).toByteArray()).object().toVariantMap();
+    if (!q.exec()) return {};
+    QVariantMap out;
+    while (q.next()) {
+        QVariantMap item{{"verdict", q.value(3)}, {"detail", q.value(4)}};
+        if (q.value(5).toBool()) item.insert("manual_override", true);
+        const QList<QPair<int, QString>> optional{{1,"score"},{2,"threshold"},{6,"raw_verdict"},
+            {7,"model_generation"},{8,"model_revision"},{9,"scanned_at"}};
+        for (const auto &field : optional)
+            if (!q.value(field.first).isNull()) item.insert(field.second, q.value(field.first));
+        out.insert(q.value(0).toString(), item);
+    }
+    return q.lastError().isValid() ? QVariantMap{} : out;
 }
 
 void MailStore::clearLocalSpamResults(const QString &account)
 {
-    if (!m_db.isOpen() || account.isEmpty()) return;
-    QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("DELETE FROM local_spam_results WHERE account=?"));
-    q.addBindValue(account);
-    q.exec();
+    if (!m_db.isOpen() || account.isEmpty() || !migrationDone(m_db, spamResultsMigration)
+        || !m_db.transaction()) return;
+    const bool ok = [&] {
+        QSqlQuery q(m_db);
+        // Clear this account's old cache too; a future migration must never
+        // resurrect scores deliberately reset by the user.
+        for (const auto &sql : {QStringLiteral("DELETE FROM spam_filter_results WHERE account=?"),
+                                QStringLiteral("DELETE FROM local_spam_results WHERE account=?")}) {
+            if (!q.prepare(sql)) return false;
+            q.addBindValue(account);
+            if (!q.exec()) return false;
+        }
+        return true;
+    }();
+    if (!ok || !m_db.commit()) m_db.rollback();
 }
 
 QList<qint64> MailStore::completeTrainingUids(const QString &account, const QString &folder, int limit)

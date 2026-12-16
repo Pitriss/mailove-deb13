@@ -911,7 +911,14 @@ Kirigami.ApplicationWindow {
                 Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor, Kirigami.Theme.backgroundColor)
             icon.name: resolvedThemeIcon.name
             icon.source: resolvedThemeIcon.source
-            onTriggered: Mail.findLocalSpam(messageMenu.rows)
+            onTriggered: Mail.findLocalSpam(messageMenu.rows, false)
+        }
+        QQC2.MenuItem {
+            text: "Recalculate stored spam scores"
+            enabled: messageMenu.rowCount > 0 && messageMenu.canFindSpam
+            QQC2.ToolTip.visible: hovered
+            QQC2.ToolTip.text: "Use existing scores and current cutoffs. Mark only; no downloads, filter runs, learning or moves. Stale or missing scores are skipped."
+            onTriggered: Mail.findLocalSpam(messageMenu.rows, true)
         }
         // Both explicit training directions must remain available, even when
         // the current verdict already agrees with the user's decision.
@@ -1053,7 +1060,7 @@ Kirigami.ApplicationWindow {
                 if (folderMenu.spamScanRunning)
                     Mail.cancelLocalSpamFolderScan(folderMenu.spamAccount, folderMenu.mailBox)
                 else
-                    Mail.findLocalSpamInFolder(folderMenu.spamAccount, folderMenu.mailBox, false)
+                    Mail.findLocalSpamInFolder(folderMenu.spamAccount, folderMenu.mailBox, false, false)
             }
         }
         QQC2.MenuItem {
@@ -1065,7 +1072,19 @@ Kirigami.ApplicationWindow {
             icon.source: resolvedThemeIcon.source
             QQC2.ToolTip.visible: hovered
             QQC2.ToolTip.text: "Check only synchronized unread messages in this folder, including rows outside the visible page. Messages read during the scan are skipped."
-            onTriggered: Mail.findLocalSpamInFolder(folderMenu.spamAccount, folderMenu.mailBox, true)
+            onTriggered: Mail.findLocalSpamInFolder(folderMenu.spamAccount, folderMenu.mailBox, true, false)
+        }
+        QQC2.MenuItem {
+            text: "Recalculate stored spam scores in folder"
+            enabled: folderMenu.canFindSpam && !folderMenu.spamScanRunning
+            QQC2.ToolTip.visible: hovered
+            QQC2.ToolTip.text: "Mark only from existing scores for complete cached messages. No downloads or filter runs. Stale or missing scores are skipped."
+            onTriggered: Mail.findLocalSpamInFolder(folderMenu.spamAccount, folderMenu.mailBox, false, true)
+        }
+        QQC2.MenuItem {
+            text: "Recalculate stored spam scores (unread)"
+            enabled: folderMenu.canFindSpam && !folderMenu.spamScanRunning
+            onTriggered: Mail.findLocalSpamInFolder(folderMenu.spamAccount, folderMenu.mailBox, true, true)
         }
         QQC2.MenuSeparator {}
         QQC2.MenuItem {

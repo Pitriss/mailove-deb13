@@ -20,6 +20,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QTextStream>
 
 #include <algorithm>
@@ -81,10 +83,35 @@ int main(int argc, char **argv)
     // Start from nothing, so a rerun is not judging a previous run's rows.
     QDir(dir).removeRecursively();
 
+    // Seed the exact legacy v3.10.0 result schema before opening MailStore.
+    // No production DB is ever opened by this test.
+    if (!QDir().mkpath(dir)) return 2;
+    const QString migratedAccount = QStringLiteral("migrated-spam@example.invalid");
+    {
+        QSqlDatabase legacy = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("legacy-spam-fixture"));
+        legacy.setDatabaseName(dir + "/mailove.db");
+        if (!legacy.open()) return 2;
+        QSqlQuery q(legacy);
+        if (!q.exec("CREATE TABLE local_spam_results(account TEXT NOT NULL,fingerprint TEXT NOT NULL,"
+                    "results TEXT NOT NULL,PRIMARY KEY(account,fingerprint))")
+            || !q.prepare("INSERT INTO local_spam_results VALUES(?,?,?)")) return 2;
+        q.addBindValue(migratedAccount); q.addBindValue(QStringLiteral("legacy-result"));
+        q.addBindValue(QStringLiteral(R"JSON({"spamassassin":{"score":6.25,"threshold":5,"verdict":"spam","detail":"legacy"},"bogofilter":{"verdict":"unsure","detail":"not trained"}})JSON"));
+        if (!q.exec()) return 2;
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("legacy-spam-fixture"));
     MailStore store;
     if (!store.open()) {
         qWarning() << "cannot open test store";
         return 2;
+    }
+    {
+        QSqlQuery q(QSqlDatabase::database(QStringLiteral("mailstore"), false));
+        check(q.exec("SELECT COUNT(*) FROM spam_training_sources") && q.next() && q.value(0).toInt() == 0,
+              QStringLiteral("MailStore creates the empty SQL training sources before any filter runs"));
+        q.finish();
+        check(q.exec("SELECT COUNT(*) FROM spam_training") && q.next() && q.value(0).toInt() == 0,
+              QStringLiteral("MailStore creates the empty training ledger without learning or importing mail"));
     }
     const QString account = QStringLiteral("tester@example.net");
     const QString folder = QStringLiteral("INBOX");
@@ -133,16 +160,34 @@ int main(int argc, char **argv)
           QStringLiteral("automatic scan respects explicit non-spam decision"));
     check(store.localSpamCandidate(account, folder, 102, QStringLiteral("Mdeadbeef01"), true),
           QStringLiteral("explicit user action may reverse a previous verdict"));
+    const auto legacyResults = store.localSpamResults(migratedAccount, "legacy-result");
+    check(legacyResults.value("spamassassin").toMap().value("score").toDouble() == 6.25
+          && !legacyResults.value("spamassassin").toMap().contains("scanned_at")
+          && !legacyResults.value("bogofilter").toMap().contains("score"),
+          QStringLiteral("migrate legacy JSON without inventing timestamps, model identity or missing scores"));
     const QByteArray fingerprint("test-fingerprint");
-    const QVariantMap engineResults{{"spamassassin", QVariantMap{{"score", 6.25}, {"verdict", "spam"}}},
+    const QVariantMap engineResults{{"spamassassin", QVariantMap{{"score", 6.25}, {"verdict", "spam"},
+                                       {"raw_verdict", "spam"}, {"threshold", 5.0}, {"model_generation", "example"}, {"model_revision", 4}}},
                                     {"bogofilter", QVariantMap{{"score", .95}, {"verdict", "ham"}}}};
-    store.storeLocalSpamResults(account, fingerprint, engineResults);
-    check(store.localSpamResults(account, fingerprint).value("spamassassin").toMap().value("score").toDouble() == 6.25,
-          QStringLiteral("individual SpamAssassin score survives cache storage"));
+    check(store.storeLocalSpamResults(account, fingerprint, engineResults), QStringLiteral("write typed SQL result rows"));
+    const auto saResult = store.localSpamResults(account, fingerprint).value("spamassassin").toMap();
+    check(saResult.value("score").toDouble() == 6.25 && saResult.value("raw_verdict").toString() == "spam"
+          && saResult.value("model_revision").toInt() == 4 && saResult.value("scanned_at").toLongLong() > 0,
+          QStringLiteral("individual SpamAssassin score and revision survive SQL storage"));
     check(store.localSpamResults(account, fingerprint).value("bogofilter").toMap().value("score").toDouble() == .95,
           QStringLiteral("individual Bogofilter score survives cache storage"));
     check(store.localSpamResults(secondAccount, fingerprint).isEmpty(),
           QStringLiteral("same message content does not share scores across accounts"));
+    QVariantMap saOnly{{"spamassassin",engineResults.value("spamassassin")}};
+    const auto oldBogo = store.localSpamResults(account, fingerprint).value("bogofilter");
+    check(store.storeLocalSpamResults(account, fingerprint, saOnly)
+          && store.localSpamResults(account, fingerprint).value("bogofilter") == oldBogo,
+          QStringLiteral("scanning a subset preserves disabled engine's historic result and scan time"));
+    auto invalidResults = engineResults;
+    invalidResults["spamassassin"] = QVariantMap{{"verdict", "unknown"}};
+    check(!store.storeLocalSpamResults(account, fingerprint, invalidResults)
+          && store.localSpamResults(account, fingerprint).value("spamassassin").toMap().value("score").toDouble() == 6.25,
+          QStringLiteral("invalid replacement rolls back without losing valid results"));
     store.storeLocalSpamResults(secondAccount, fingerprint, engineResults);
     store.clearLocalSpamResults(secondAccount);
     check(store.localSpamResults(secondAccount, fingerprint).isEmpty()

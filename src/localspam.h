@@ -39,15 +39,24 @@ public:
         QVariant score; // invalid if the backend did not produce a numeric score
         bool manuallyLearned = false;
         QVariantMap results; // engine ID -> individual result, never a shared score
+        QString rawVerdict; // before an explicit user decision overrides it
+        QString modelGeneration;
+        qint64 modelRevision = -1; // revision of the local learning ledger; not a full ruleset identity
     };
     using Done = std::function<void(const Result &)>;
     explicit LocalSpam(QObject *parent = nullptr);
     ~LocalSpam() override;
     void stop();
+    bool busy() const { return m_running || !m_jobs.isEmpty(); }
     static QString directory(const QString &account, const QString &engine = {});
     static Config config(const QString &account);
     static bool saveConfig(const QString &account, const Config &config);
     static bool available(const QString &engine);
+#ifdef MAILOVE_LOCALSPAM_TEST_DIAGNOSTICS
+    // The isolated migration integration test must first create DBM/BDB.
+    // Not available in the application or its configuration.
+    static void useLegacyFixtureForTests(bool enabled);
+#endif
     static QVariantMap availability();
     static QVariantMap statistics(const QString &account, const QString &engine);
     static QStringList supportedEngines();
@@ -56,6 +65,13 @@ public:
     static bool allAvailable(const Config &config);
     static double threshold(const Config &config, const QString &engine);
     static QByteArray fingerprint(const QByteArray &raw);
+    // Explicit, local-only projection of historic scores onto current policy.
+    // No filter execution, migration, learning or message fetching. The model
+    // revision covers Mailove learning, not externally changed rules/models.
+    // A false return is a cache miss, not a HAM verdict.
+    static bool recalculate(const QString &account, const Config &config,
+                            const QByteArray &fingerprint, const QVariantMap &stored,
+                            Result &result);
     // Diagnostics are independent of classifier settings and never affect a
     // verdict. Only trusted, content-free fields may be passed to debugLog.
     static bool debugLogging(const QString &account);

@@ -94,6 +94,9 @@ qt_add_executable(mailove
     src/carddavaccounts.h
     src/localspam.cpp
     src/localspam.h
+    src/localspamledger.cpp
+    src/localspamledger.h
+    src/localspamschema.h
     src/tlsexceptions.cpp
     src/tlsexceptions.h
     src/ksslerroruidata_6_13_p.h
@@ -725,9 +728,13 @@ qt_add_executable(carddavtest tests/carddavtest.cpp
 target_include_directories(carddavtest PRIVATE src)
 target_link_libraries(carddavtest PRIVATE Qt6::Core Qt6::Network)
 
-qt_add_executable(localspamtest tests/localspamtest.cpp src/localspam.cpp src/localspam.h)
+qt_add_executable(localspamtest tests/localspamtest.cpp src/localspam.cpp src/localspam.h
+    src/localspamledger.cpp src/localspamledger.h)
 target_include_directories(localspamtest PRIVATE src)
-target_link_libraries(localspamtest PRIVATE Qt6::Core)
+# Raw child stderr is useful only for the isolated synthetic test executable.
+# Never compile this diagnostic into the desktop application.
+target_compile_definitions(localspamtest PRIVATE MAILOVE_LOCALSPAM_TEST_DIAGNOSTICS=1)
+target_link_libraries(localspamtest PRIVATE Qt6::Core Qt6::Sql)
 
 set(_mailove_tests localspamtest carddavtest attachmenttest viewertest cssegresstest sanitizertest updatechecktest dkimtest dkimchecktool rawfidelitytest
                  fidelitytool pgpmimetest securewipetest spamtool storetest migrationtest

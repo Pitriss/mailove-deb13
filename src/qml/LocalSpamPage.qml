@@ -310,7 +310,8 @@ QQC2.ScrollView {
                 required property var modelData
                 readonly property var counts: page.stats[modelData.value] || ({})
                 Layout.fillWidth: true
-                text: modelData.label + ": learned spam " + (counts.spam || 0)
+                text: counts.available === false ? modelData.label + ": training ledger unavailable; restore matching data"
+                    : modelData.label + ": learned spam " + (counts.spam || 0)
                     + " | learned ham " + (counts.ham || 0)
                     + ((counts.uncertain || 0) > 0 ? " | interrupted " + counts.uncertain : "")
                     + (modelData.value === "spamassassin" && ((counts.spam || 0) < 200 || (counts.ham || 0) < 200)

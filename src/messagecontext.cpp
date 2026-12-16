@@ -22,9 +22,21 @@ QVariantList MessageContext::localSpamScores() const
     if (!m_client || !m_hasMessage || m_localSpamAccount.isEmpty()) return rows;
     const auto c = LocalSpam::config(m_localSpamAccount);
     if (!c.enabled) return rows;
-    const auto results = m_client->m_store.localSpamResults(m_localSpamAccount, m_localSpamFingerprint);
+    const auto stored = m_client->m_store.localSpamResults(m_localSpamAccount, m_localSpamFingerprint);
     for (const QString &engine : c.engines) {
-        auto item = results.value(engine).toMap();
+        auto item = stored.value(engine).toMap();
+        // Independent displays: an untrained second engine must not hide a
+        // useful score from the first. Only the aggregate requires all engines.
+        auto single = c;
+        single.engines = QStringList{engine};
+        LocalSpam::Result projection;
+        const bool projected = item.contains("score") && LocalSpam::recalculate(
+            m_localSpamAccount, single, m_localSpamFingerprint, stored, projection);
+        if (projected) {
+            const auto current = projection.results.value(engine).toMap();
+            if (item.value("threshold") != current.value("threshold")
+                || item.value("verdict") != current.value("verdict")) item = current;
+        }
         const bool installed = LocalSpam::available(engine);
         item.insert("name", LocalSpam::engineName(engine));
         if (!item.contains("verdict")) {
@@ -32,8 +44,12 @@ QVariantList MessageContext::localSpamScores() const
             item.insert("detail", installed ? tr("Not scanned yet. Use Find spam on this message.")
                                             : tr("Filter is not installed"));
             item.insert("threshold", LocalSpam::threshold(c, engine));
-        } else if (!installed) {
-            item["detail"] = item.value("detail").toString() + "\n" + tr("Filter is no longer installed");
+        } else {
+            if (!installed) item["detail"] = item.value("detail").toString() + "\n" + tr("Filter is no longer installed");
+            if (!projected && item.contains("score")) {
+                item.insert("historical", true);
+                item["detail"] = item.value("detail").toString() + "\n" + tr("Historical result; a current cached projection is unavailable. Use Find spam to scan again.");
+            }
         }
         item.insert("precision", engine == "bogofilter" ? 4 : 2);
         rows.append(item);

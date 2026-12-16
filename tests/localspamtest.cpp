@@ -8,7 +8,12 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
+#include <QProcess>
 #include <QSettings>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include "localspamledger.h"
 #include <QTemporaryDir>
 #include <QTimer>
 #include <cmath>
@@ -48,12 +53,15 @@ LocalSpam::Result run(LocalSpam &spam, const QString &key, const LocalSpam::Conf
 
 // Exercise the installed programs with an isolated, temporary account. This
 // is opt-in because normal CI must not depend on either external package.
-int realEngines()
+int realEngines(bool migrate = false, bool freshSqlite = false)
 {
     using A = LocalSpam::Action;
     using V = LocalSpam::Verdict;
     require(LocalSpam::available("spamassassin") && LocalSpam::available("bogofilter"),
             "install spamassassin (including sa-learn) and bogofilter first");
+    // Keep an explicit legacy cold-start fixture for migration coverage. The
+    // separate fresh-SQLite run exercises the actual production default.
+    LocalSpam::useLegacyFixtureForTests(!freshSqlite);
     const QString key = "synthetic-real-engine-test@example.invalid";
     LocalSpam spam;
     LocalSpam::Config c;
@@ -71,6 +79,13 @@ int realEngines()
     require(r.verdict == V::Spam && r.results.value("spamassassin").toMap().value("score").toDouble() >= 5.0
         && r.results.value("bogofilter").toMap().value("verdict").toString() == "unsure",
         "real SpamAssassin catches GTUBE even with a fresh Bogofilter");
+    if (freshSqlite) {
+        const auto dir = LocalSpam::directory(key, "spamassassin");
+        require(QFileInfo::exists(dir + "/native-sqlite/bayes.sqlite")
+                && !QFileInfo::exists(dir + "/bayes_toks"), "fresh SpamAssassin selects SQLite");
+        require(!QFileInfo::exists(LocalSpam::directory(key, "bogofilter") + "/wordlist.db"),
+                "cold Bogofilter scan does not train a model");
+    }
     c.combination = "all";
     require(LocalSpam::saveConfig(key, c), "temporary unanimous policy");
     require(run(spam,key,c,A::Scan,gtube).verdict == V::Unsure, "untrained bogo cannot supply a positive vote");
@@ -83,6 +98,14 @@ int realEngines()
     r = run(spam,key,c,A::Ham,ham);
     qInfo("Real-engine ham training: %s", qPrintable(r.detail));
     require(r.verdict == V::Learned, "both real engines learn synthetic ham");
+    if (freshSqlite) {
+        const auto dir = LocalSpam::directory(key, "bogofilter");
+        QFile marker(dir + "/native-sqlite-v1");
+        require(QFileInfo::exists(dir + "/native-sqlite/wordlist.db")
+                && !QFileInfo::exists(dir + "/wordlist.db")
+                && marker.open(QIODevice::ReadOnly) && marker.readAll() == "backend=sqlite\n",
+                "first Bogofilter training creates and activates native SQLite");
+    }
     r = run(spam,key,c,A::Spam,junk);
     qInfo("Real-engine spam training: %s", qPrintable(r.detail));
     require(r.verdict == V::Learned, "both real engines learn synthetic spam");
@@ -90,9 +113,123 @@ int realEngines()
     qInfo("Real-engine classification after training: %s", qPrintable(r.detail));
     require(r.verdict != V::Error && r.results.value("bogofilter").toMap().contains("score"),
         "trained real Bogofilter produces a parseable score");
+    auto stored = r.results;
+    for (auto i = stored.begin(); i != stored.end(); ++i) {
+        auto item = i.value().toMap();
+        item.insert("scanned_at", qint64(123));
+        i.value() = item;
+    }
+    LocalSpam::Result projected;
+    require(LocalSpam::recalculate(key,c,LocalSpam::fingerprint(gtube),stored,projected)
+        && projected.verdict == r.verdict, "real-engine stored scores reproduce the original policy");
+    qInfo("Real-engine stored-score projection: %s", qPrintable(projected.detail));
+    if (freshSqlite) {
+        const auto hamResult = run(spam,key,c,A::Scan,ham);
+        const auto spamResult = run(spam,key,c,A::Scan,junk);
+        require(hamResult.verdict == V::Ham && spamResult.verdict == V::Spam,
+                "new SQLite models retain explicit ham and spam training");
+        for (const QString &engine : c.engines) {
+            require(hamResult.results.value(engine).toMap().contains("score")
+                    && spamResult.results.value(engine).toMap().contains("score"),
+                    "new SQLite models classify real mail samples");
+        }
+        qInfo("localspamtest: fresh native SQLite integration passed");
+    }
+    if (migrate) {
+        QMap<QString, LocalSpamLedger::Source> beforeMigration;
+        for (const QString &engine : c.engines) {
+            LocalSpamLedger::Source source;
+            require(LocalSpamLedger::currentSource(key, engine, LocalSpam::directory(key, engine), source),
+                    "ledger source exists before migration");
+            beforeMigration.insert(engine, source);
+        }
+        // The helper sees only the isolated test root and ledger. Do not
+        // start it against the default XDG paths from a test.
+        QProcess conversion;
+        conversion.setProcessChannelMode(QProcess::MergedChannels);
+        conversion.start(QStringLiteral("python3"), {QStringLiteral("packaging/migrate-spam-sqlite.py"),
+            QStringLiteral("--apply"), QStringLiteral("--root"), QFileInfo(LocalSpam::directory(key)).absolutePath(),
+            QStringLiteral("--mail-db"), QSqlDatabase::database(QStringLiteral("mailstore"), false).databaseName()});
+        const bool finished = conversion.waitForFinished(180000);
+        qInfo("Native migration: %s", conversion.readAll().constData());
+        require(finished && conversion.exitStatus() == QProcess::NormalExit && conversion.exitCode() == 0,
+                "offline migration of isolated native models (run from project root, Mailove closed)");
+        const auto saDir = LocalSpam::directory(key, "spamassassin");
+        const auto bogoDir = LocalSpam::directory(key, "bogofilter");
+        require(QFileInfo::exists(saDir + "/bayes_toks") && QFileInfo::exists(bogoDir + "/wordlist.db")
+            && QFileInfo::exists(saDir + "/native-sqlite/bayes.sqlite")
+            && QFileInfo::exists(bogoDir + "/native-sqlite/wordlist.db"), "both original and migrated models retained");
+        require(!LocalSpam::recalculate(key,c,LocalSpam::fingerprint(gtube),stored,projected),
+            "migration invalidates pre-conversion cached scores");
+        // Distinguish the SQL ledger from a failure to run the migrated
+        // classifier. Both must work; a successful export is not enough.
+        for (const QString &engine : c.engines) {
+            const auto before = beforeMigration.value(engine);
+            LocalSpamLedger::Source after;
+            int hamState = 0, spamState = 0;
+            const bool sourceOk = LocalSpamLedger::currentSource(key, engine, LocalSpam::directory(key, engine), after);
+            const bool hamOk = LocalSpamLedger::lookup(key, engine, LocalSpam::fingerprint(ham), hamState);
+            const bool spamOk = LocalSpamLedger::lookup(key, engine, LocalSpam::fingerprint(junk), spamState);
+            qInfo("Post-migration ledger %s: source=%s revision=%lld->%lld ham=%d spam=%d",
+                  qPrintable(engine), sourceOk ? "ok" : "error", static_cast<long long>(before.revision),
+                  static_cast<long long>(after.revision), hamState, spamState);
+            require(sourceOk && after.generation == before.generation && after.revision == before.revision + 1
+                    && hamOk && spamOk && hamState == 2 && spamState == 1,
+                    "SQL training ledger preserved across native migration");
+        }
+        const auto hamResult = run(spam,key,c,A::Scan,ham);
+        qInfo("Post-migration synthetic HAM: %s", qPrintable(hamResult.detail));
+        const auto spamResult = run(spam,key,c,A::Scan,junk);
+        qInfo("Post-migration synthetic SPAM: %s", qPrintable(spamResult.detail));
+        const auto validManual = [&c](const LocalSpam::Result &result, const QString &verdict) {
+            for (const QString &engine : c.engines) {
+                const auto item = result.results.value(engine).toMap();
+                if (item.value("verdict").toString() != verdict || !item.value("manual_override").toBool()
+                    || !item.contains("score")) return false;
+            }
+            return true;
+        };
+        const bool preserved = hamResult.verdict == V::Ham && spamResult.verdict == V::Spam
+            && validManual(hamResult, QStringLiteral("ham")) && validManual(spamResult, QStringLiteral("spam"));
+        if (!preserved) {
+            qWarning("Synthetic HAM results: %s", QJsonDocument::fromVariant(hamResult.results).toJson(QJsonDocument::Compact).constData());
+            qWarning("Synthetic SPAM results: %s", QJsonDocument::fromVariant(spamResult.results).toJson(QJsonDocument::Compact).constData());
+        }
+        require(preserved, "manual learning preserved across native migration");
+        const QByteArray more = "From: test@example.invalid\nSubject: New training after migration\n"
+            "Message-ID: <new@example.invalid>\n\nA new synthetic advertisement sample.\n";
+        const auto learned = run(spam,key,c,A::Spam,more);
+        qInfo("Post-migration synthetic learning: %s", qPrintable(learned.detail));
+        require(learned.verdict == V::Learned, "both migrated SQLite engines continue learning");
+        r = run(spam,key,c,A::Scan,gtube);
+        qInfo("Real-engine SQLite classification: %s", qPrintable(r.detail));
+        require(r.verdict != V::Error && r.results.value("spamassassin").toMap().contains("score")
+            && r.results.value("bogofilter").toMap().contains("score"), "both migrated engines produce real scores");
+        qInfo("localspamtest: native SQLite migration integration passed");
+    }
     qInfo("localspamtest: real-engine integration checks passed; no production mail or database used");
     return 0;
 }
+
+// Production uses the already-open MailStore connection. Standalone tests
+// supply exactly the same connection name, but only to an isolated file.
+struct TestLedgerDb {
+    QSqlDatabase db;
+    explicit TestLedgerDb(const QString &path)
+    {
+        db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("mailstore"));
+        db.setDatabaseName(path);
+        require(db.open(), "open isolated SQLite ledger");
+        QSqlQuery q(db);
+        require(q.exec("PRAGMA journal_mode=WAL") && q.exec("PRAGMA synchronous=NORMAL"), "test WAL policy");
+    }
+    ~TestLedgerDb()
+    {
+        db.close();
+        db = QSqlDatabase();
+        QSqlDatabase::removeDatabase(QStringLiteral("mailstore"));
+    }
+};
 
 void mockWordlist(const QString &account)
 {
@@ -109,12 +246,38 @@ int main(int argc, char **argv)
     QTemporaryDir tmp;
     require(tmp.isValid(), "temporary dir");
     qputenv("XDG_DATA_HOME", tmp.path().toUtf8());
+    TestLedgerDb testDb(tmp.path() + "/mailove.db");
+    if (app.arguments().contains(QStringLiteral("--real-engines-fresh-sqlite"))) return realEngines(false, true);
+    if (app.arguments().contains(QStringLiteral("--real-engines-sqlite"))) return realEngines(true);
     if (app.arguments().contains(QStringLiteral("--real-engines"))) return realEngines();
+    // Preserve the original mock DBM/BDB fixtures. Explicitly exercise fresh
+    // automatic model selection separately below, without system filters.
+    LocalSpam::useLegacyFixtureForTests(true);
     qputenv("PATH", tmp.path().toUtf8() + ':' + qgetenv("PATH"));
     script(tmp.path()+"/bogofilter", R"SH(#!/bin/sh
 case "$*" in
   *-Ns|*-Sn|*-s|*-n) cat >/dev/null; : > wordlist.db; printf '%s\n' "$*" >> calls; exit 0;;
-  *-T*) text=$(cat); [ -f wordlist.db ] || exit 3; case "$text" in *failure*|*bogoerror*) exit 3;; *disagree*) echo 'H 0.100000'; exit 1;; *uncertain*) echo 'U 0.500000'; exit 2;; *clean*) echo 'H 0.100000'; exit 1;; *) echo 'S 0.999900'; exit 0;; esac;;
+  *-T*)
+    text=$(cat); [ -f wordlist.db ] || exit 3
+    case "$text" in
+      *failure*|*bogoerror*) exit 3;;
+      *bogo-exp-lower*) printf 'H 2.4e-08  \n'; exit 1;;
+      *bogo-exp-upper*) printf 'H 4.2E-05\n'; exit 1;;
+      *bogo-zero*) echo 'H 0'; exit 1;;
+      *bogo-one*) echo 'S 1'; exit 0;;
+      *bogo-bad-decimal*) echo 'H 0.1.2'; exit 1;;
+      *bogo-bad-exponent*) echo 'H 2e-'; exit 1;;
+      *bogo-overflow*) echo 'S 9e+999'; exit 0;;
+      *bogo-out-of-range*) echo 'S 1.01'; exit 0;;
+      *bogo-negative*) echo 'H -0.1'; exit 1;;
+      *bogo-nan*) echo 'H nan'; exit 1;;
+      *bogo-wrong-exit*) echo 'H 0.1'; exit 0;;
+      *bogo-extra-output*) printf 'H 0.1\nS 1\n'; exit 1;;
+      *disagree*) echo 'H 0.100000'; exit 1;;
+      *uncertain*) echo 'U 0.500000'; exit 2;;
+      *clean*) echo 'H 0.100000'; exit 1;;
+      *) echo 'S 0.999900'; exit 0;;
+    esac;;
 esac
 exit 3
 )SH");
@@ -130,6 +293,7 @@ exit 0
 )SH");
     script(tmp.path()+"/sa-learn", R"SH(#!/bin/sh
 cat >/dev/null
+case "$*" in *BayesStore::SQL*) [ -f bayes.sqlite ] || exit 3;; *) : > bayes_toks; : > bayes_seen;; esac
 printf '%s\n' "$*" >> calls
 printf 'Learned tokens from 1 message(s) (1 message(s) examined)\n'
 exit 0
@@ -153,14 +317,74 @@ exit 0
     mockWordlist(b);
     const QByteArray raw = "Subject: sample\r\n\r\nHello\r\n";
     require(LocalSpam::fingerprint(raw) == LocalSpam::fingerprint("Subject: sample\n\nHello\n"), "line endings normalize");
-    require(run(spam,a,c,A::Scan,raw).verdict == V::Spam, "bogo spam");
+    auto withScanTime = [](QVariantMap results) {
+        for (auto i = results.begin(); i != results.end(); ++i) {
+            auto item = i.value().toMap();
+            item.insert("scanned_at", qint64(123));
+            i.value() = item;
+        }
+        return results;
+    };
+    const auto original = run(spam,a,c,A::Scan,raw);
+    require(original.verdict == V::Spam, "bogo spam");
+    const auto savedBogo = withScanTime(original.results);
+    LocalSpam::Result projected;
+    const auto key = LocalSpam::fingerprint(raw);
+    require(LocalSpam::recalculate(a,c,key,savedBogo,projected) && projected.verdict == V::Spam,
+        "same policy reconstructs a stored raw verdict");
+    require(!LocalSpam::recalculate(b,second,key,savedBogo,projected), "another account cannot reuse the source");
+    auto middle = savedBogo;
+    auto scoreItem = middle.value("bogofilter").toMap();
+    scoreItem["score"] = .96; scoreItem["raw_verdict"] = "unsure"; scoreItem["verdict"] = "unsure";
+    middle["bogofilter"] = scoreItem;
+    auto stronger = c; stronger.intensities["bogofilter"] = 75;
+    require(LocalSpam::recalculate(a,stronger,key,middle,projected) && projected.verdict == V::Spam
+        && projected.results.value("bogofilter").toMap().value("scanned_at").toLongLong() == 123,
+        "new bogo cutoff changes verdict but retains original scan time");
+    require(LocalSpam::recalculate(a,c,key,middle,projected) && projected.verdict == V::Unsure,
+        "bogo unsure remains distinct from ham");
+    scoreItem["score"] = LocalSpam::threshold(stronger,"bogofilter"); middle["bogofilter"] = scoreItem;
+    require(!LocalSpam::recalculate(a,stronger,key,middle,projected), "rounded boundary cannot supply a cached verdict");
+    scoreItem.remove("model_generation"); middle["bogofilter"] = scoreItem;
+    require(!LocalSpam::recalculate(a,c,key,middle,projected), "legacy result without source identity cannot be reused");
     require(run(spam,a,c,A::Scan,"Subject: clean\n\nclean").verdict == V::Ham, "bogo ham");
+    // Native -T prints six significant digits, including scientific notation
+    // for very small HAM probabilities. Do not lose scores or accept bogus
+    // records just because the external program used a normal exit code.
+    const auto checkBogo = [&](const QByteArray &sample, V expected, double expectedScore) {
+        const auto result = run(spam,a,c,A::Scan,"Subject: synthetic\n\n" + sample);
+        const auto item = result.results.value("bogofilter").toMap();
+        require(result.verdict == expected && item.contains("score"), "valid Bogofilter score format");
+        require(std::abs(item.value("score").toDouble() - expectedScore) < 1e-15,
+                "Bogofilter score retained exactly within floating-point tolerance");
+    };
+    checkBogo("bogo-exp-lower", V::Ham, 2.4e-8);
+    checkBogo("bogo-exp-upper", V::Ham, 4.2e-5);
+    checkBogo("bogo-zero", V::Ham, 0.0);
+    checkBogo("bogo-one", V::Spam, 1.0);
+    for (const QByteArray &sample : QList<QByteArray>{"bogo-bad-decimal", "bogo-bad-exponent",
+            "bogo-overflow", "bogo-out-of-range", "bogo-negative", "bogo-nan",
+            "bogo-wrong-exit", "bogo-extra-output"}) {
+        const auto result = run(spam,a,c,A::Scan,"Subject: synthetic\n\n" + sample);
+        require(result.verdict == V::Error && !result.results.value("bogofilter").toMap().contains("score"),
+                "invalid Bogofilter score or exit status must not produce a verdict");
+    }
     require(run(spam,a,c,A::Scan,"Subject: uncertain\n\nuncertain").verdict == V::Unsure, "bogo unsure");
     require(run(spam,a,c,A::Scan,"Subject: failure\n\nfailure").verdict == V::Error, "bogo error is not spam");
     require(run(spam,a,c,A::Spam,raw).verdict == V::Learned, "learn spam");
     require(run(spam,a,c,A::Spam,raw).verdict == V::Learned, "duplicate is idempotent");
     require(run(spam,a,c,A::Ham,raw).verdict == V::Learned, "reverse to ham");
-    require(run(spam,a,c,A::Scan,raw).verdict == V::Ham, "manual ham beats automatic spam");
+    const auto overridden = run(spam,a,c,A::Scan,raw);
+    require(overridden.verdict == V::Ham, "manual ham beats automatic spam");
+    require(!LocalSpam::recalculate(a,c,key,savedBogo,projected), "learning invalidates previous model revision");
+    require(LocalSpam::recalculate(a,stronger,key,withScanTime(overridden.results),projected)
+        && projected.verdict == V::Ham, "stored projection respects explicit ham decision at new cutoff");
+    const auto rawResult = overridden.results.value("bogofilter").toMap();
+    require(rawResult.value("raw_verdict").toString() == "spam"
+        && rawResult.value("verdict").toString() == "ham" && rawResult.value("manual_override").toBool()
+        && rawResult.value("model_revision").toLongLong() == 2
+        && !rawResult.value("model_generation").toString().isEmpty(),
+        "raw verdict and model identity survive manual override; duplicate does not increment revision");
     require(run(spam,b,second,A::Scan,raw).verdict == V::Spam, "first account learning cannot affect second");
     QFile log(LocalSpam::directory(a,c.engines.first())+"/calls");
     require(log.open(QIODevice::ReadOnly), "learning commands recorded");
@@ -169,16 +393,87 @@ exit 0
     const auto counts = LocalSpam::statistics(a,c.engines.first());
     require(counts.value("spam").toInt() == 0 && counts.value("ham").toInt() == 1, "training counts corrected");
     require(LocalSpam::statistics(b,second.engines.first()).value("ham").toInt() == 0, "separate counts");
-    QSettings ledger(LocalSpam::directory(a,c.engines.first())+"/training.ini", QSettings::IniFormat);
     const QByteArray interrupted = "Subject: interrupted\n\nbody";
-    ledger.setValue("learned/"+QString::fromLatin1(LocalSpam::fingerprint(interrupted)), -1); ledger.sync();
+    {
+        const QString dir = LocalSpam::directory(a, "bogofilter");
+        LocalSpamLedger::Source source;
+        require(LocalSpamLedger::initialize(a, "bogofilter", dir, source), "existing SQL source");
+        require(LocalSpamLedger::beginLearning(a, "bogofilter", source,
+            LocalSpam::fingerprint(interrupted), 0, 1), "durable interrupted learning intent");
+        QSqlQuery q(testDb.db);
+        require(q.exec("PRAGMA synchronous") && q.next() && q.value(0).toInt() == 1,
+                "training commit restores WAL/NORMAL policy");
+    }
     require(run(spam,a,c,A::Ham,interrupted).verdict == V::Error, "ambiguous prior learning not replayed");
+    // Migrate a real v3.10.0 ledger without changing its external wordlist.
+    const QString oldAccount = "legacy-training@example.org";
+    const QString oldDir = LocalSpam::directory(oldAccount, "bogofilter");
+    require(LocalSpam::saveConfig(oldAccount, c), "legacy training account config");
+    mockWordlist(oldAccount);
+    const QByteArray oldSpam = "Subject: old spam\n\nold spam";
+    const QByteArray oldHam = "Subject: old ham\n\nold ham";
+    const QByteArray oldPending = "Subject: old interrupted\n\npending";
+    const QString oldPath = oldDir + "/training.ini";
+    {
+        QSettings old(oldPath, QSettings::IniFormat);
+        old.setValue("learned/" + QString::fromLatin1(LocalSpam::fingerprint(oldSpam)), 1);
+        old.setValue("learned/" + QString::fromLatin1(LocalSpam::fingerprint(oldHam)), 2);
+        old.setValue("learned/" + QString::fromLatin1(LocalSpam::fingerprint(oldPending)), -1);
+        old.sync();
+        require(old.status() == QSettings::NoError, "write legacy ledger fixture");
+    }
+    QFile oldFile(oldPath);
+    require(oldFile.open(QIODevice::ReadOnly), "read legacy ledger before migration");
+    const auto oldBytes = oldFile.readAll(); oldFile.close();
+    const auto oldStats = LocalSpam::statistics(oldAccount, "bogofilter");
+    require(oldStats.value("available").toBool() && oldStats.value("spam").toInt() == 1
+        && oldStats.value("ham").toInt() == 1 && oldStats.value("uncertain").toInt() == 1,
+        "migrate every legacy decision including interrupted state");
+    require(run(spam,oldAccount,c,A::Spam,oldSpam).verdict == V::Learned
+        && !QFileInfo::exists(oldDir + "/calls"), "imported learned message not learned twice");
+    require(run(spam,oldAccount,c,A::Scan,oldHam).verdict == V::Ham, "imported manual ham beats raw score");
+    require(run(spam,oldAccount,c,A::Ham,oldPending).verdict == V::Error, "imported interrupted learning not replayed");
+    require(run(spam,oldAccount,c,A::Ham,oldSpam).verdict == V::Learned, "reverse migrated decision in SQLite");
+    require(oldFile.open(QIODevice::ReadOnly) && oldFile.readAll() == oldBytes,
+        "legacy INI retained byte-for-byte, not rewritten"); oldFile.close();
+    require(LocalSpam::statistics(oldAccount,"bogofilter").value("ham").toInt() == 2,
+        "subsequent statistics use new SQL state, not stale INI");
+    {
+        QSqlQuery q(testDb.db);
+        require(q.prepare("DELETE FROM spam_training WHERE account=?"), "prepare lost-ledger fixture");
+        q.addBindValue(oldAccount); require(q.exec(), "simulate missing SQL rows");
+        require(q.prepare("DELETE FROM spam_training_sources WHERE account=?"), "prepare lost source");
+        q.addBindValue(oldAccount); require(q.exec(), "simulate lost SQL source");
+    }
+    require(!LocalSpam::statistics(oldAccount,"bogofilter").value("available").toBool()
+        && run(spam,oldAccount,c,A::Spam,oldSpam).verdict == V::Error,
+        "generation marker prevents stale INI import after SQL ledger loss");
+    // Malformed legacy state must not be silently discarded or partly imported.
+    const QString invalidAccount = "invalid-training@example.org";
+    require(LocalSpam::saveConfig(invalidAccount,c), "invalid training account config");
+    mockWordlist(invalidAccount);
+    {
+        QSettings bad(LocalSpam::directory(invalidAccount,"bogofilter")+"/training.ini", QSettings::IniFormat);
+        bad.setValue("learned/"+QString::fromLatin1(LocalSpam::fingerprint(oldSpam)),1);
+        bad.setValue("learned/bad-hash",7); bad.sync();
+    }
+    require(run(spam,invalidAccount,c,A::Scan,oldSpam).verdict == V::Error
+        && !LocalSpam::statistics(invalidAccount,"bogofilter").value("available").toBool(),
+        "invalid legacy ledger fails closed");
     c.engines={QStringLiteral("spamassassin")};
     require(LocalSpam::saveConfig(a,c), "switch backend");
     require(std::abs(LocalSpam::threshold(c,"spamassassin")-5.0) < .001, "SA default threshold");
     auto low=c; low.intensities["spamassassin"]=0; auto high=c; high.intensities["spamassassin"]=100;
     require(LocalSpam::threshold(low,"spamassassin")==10.0 && LocalSpam::threshold(high,"spamassassin")==1.0, "SA slider endpoints");
-    require(run(spam,a,c,A::Scan,raw).verdict == V::Spam, "SA authentic result header");
+    const auto saScan = run(spam,a,c,A::Scan,raw);
+    require(saScan.verdict == V::Spam, "SA authentic result header");
+    require(LocalSpam::recalculate(a,low,key,withScanTime(saScan.results),projected)
+        && projected.verdict == V::Ham, "SA cutoff changes verdict without invoking the classifier");
+    auto mixed = c; mixed.engines.append(QStringLiteral("bogofilter")); mixed.combination = "any";
+    auto mixedStored = withScanTime(saScan.results);
+    mixedStored.insert("bogofilter",withScanTime(overridden.results).value("bogofilter"));
+    // The intervening interrupted training changed the bogo model revision.
+    require(!LocalSpam::recalculate(a,mixed,key,mixedStored,projected), "one stale filter blocks aggregate projection even in Any mode");
     require(run(spam,a,c,A::Scan,"Subject: clean\n\nclean").verdict == V::Ham, "SA ham result");
     require(run(spam,a,c,A::Scan,"Subject: spoof\n\nspoof").verdict == V::Error, "SA forged result rejected");
     require(run(spam,a,c,A::Scan,"Subject: failure\n\nfailure").verdict == V::Error, "SA failed process rejected");
@@ -258,6 +553,21 @@ exit 0
     const QByteArray disagreement = "Subject: disagreement\n\ndisagree";
     auto result = run(spam,a,c,A::Scan,disagreement);
     require(result.verdict == V::Spam && result.results.size() == 2, "any-positive rule uses both engines");
+    const auto storedDisagreement = withScanTime(result.results);
+    const auto disagreementKey = LocalSpam::fingerprint(disagreement);
+    auto unanimous = c; unanimous.combination = "all";
+    auto quorum = c; quorum.combination = "quorum"; quorum.quorum = 2;
+    require(LocalSpam::recalculate(a,c,disagreementKey,storedDisagreement,projected)
+        && projected.verdict == V::Spam, "cached Any accepts one positive");
+    require(LocalSpam::recalculate(a,unanimous,disagreementKey,storedDisagreement,projected)
+        && projected.verdict == V::Unsure, "cached All refuses conflicting verdicts");
+    require(LocalSpam::recalculate(a,quorum,disagreementKey,storedDisagreement,projected)
+        && projected.verdict == V::Unsure, "cached quorum needs two votes");
+    quorum.quorum = 1;
+    require(LocalSpam::recalculate(a,quorum,disagreementKey,storedDisagreement,projected)
+        && projected.verdict == V::Spam, "cached quorum changes without rescanning");
+    auto incomplete = storedDisagreement; incomplete.remove("bogofilter");
+    require(!LocalSpam::recalculate(a,c,disagreementKey,incomplete,projected), "incomplete cache must not vote even in Any mode");
     require(result.results.value("spamassassin").toMap().value("score").toDouble() == 9.0,
         "SpamAssassin actual score retained");
     require(std::abs(result.results.value("bogofilter").toMap().value("score").toDouble() - .1) < .000001,
@@ -345,6 +655,97 @@ exit 0
         "logging failure never changes classification");
     require(sentinel.open(QIODevice::ReadOnly) && sentinel.readAll() == "unchanged", "do not touch symlink target"); sentinel.close();
     require(QFile::remove(logA + ".1") && LocalSpam::setDebugLogging(a, false), "clean isolated logging test");
+    // Losing the migrated model must never cause the stale original to be
+    // used, even if the original wordlist still exists and is readable.
+    const QString lost = "lost-native-model@example.org";
+    auto lostConfig = c;
+    lostConfig.engines = {QStringLiteral("bogofilter")};
+    require(LocalSpam::saveConfig(lost,lostConfig), "save native model safety test account");
+    mockWordlist(lost);
+    const QString lostDir = LocalSpam::directory(lost,"bogofilter");
+    QFile nativeMarker(lostDir + "/native-sqlite-v1");
+    require(nativeMarker.open(QIODevice::WriteOnly) && nativeMarker.write("backend=sqlite\n") > 0,
+        "simulate missing activated native model");
+    nativeMarker.close();
+    require(run(spam,lost,lostConfig,A::Scan,raw).verdict == V::Error,
+        "never fall back after native SQLite activation");
+    // Simulate the optional native SQL programs without depending on the
+    // system's Perl modules or installed Bogofilter backends. Both real
+    // integrations above remain opt-in and use the actual native programs.
+    script(tmp.path()+"/perl", R"SH(#!/bin/sh
+[ "$*" = '-T -MDBI -MDBD::SQLite -MMail::SpamAssassin -MMail::SpamAssassin::BayesStore::SQL -e 1' ] && exit 0
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+[ "$#" -gt 1 ] || exit 3
+shift
+exec "$@"
+)SH");
+    const QString fixture = tmp.path() + "/fake-native-wordlist.db";
+    {
+        auto db = QSqlDatabase::addDatabase("QSQLITE", "synthetic-wordlist-fixture");
+        db.setDatabaseName(fixture);
+        require(db.open(), "create synthetic SQLite wordlist fixture");
+        QSqlQuery q(db);
+        require(q.exec("CREATE TABLE fixture(value INTEGER)"), "write synthetic SQLite fixture");
+    }
+    QSqlDatabase::removeDatabase("synthetic-wordlist-fixture");
+    qputenv("MAILOVE_TEST_WORDLIST_FIXTURE", fixture.toUtf8());
+    script(tmp.path()+"/bogofilter-sqlite", R"SH(#!/bin/sh
+case "$*" in
+  *-Ns|*-Sn|*-s|*-n) cat >/dev/null; [ -f wordlist.db ] || cp "$MAILOVE_TEST_WORDLIST_FIXTURE" wordlist.db || exit 3; exit 0;;
+  *-T*) cat >/dev/null; [ -f wordlist.db ] || exit 3; echo 'H 0.00001'; exit 1;;
+esac
+exit 3
+)SH");
+    LocalSpam::useLegacyFixtureForTests(false);
+    const QString newAccount = "new-native-sqlite@example.org";
+    auto newConfig = c;
+    newConfig.engines = {QStringLiteral("spamassassin"), QStringLiteral("bogofilter")};
+    newConfig.combination = "any";
+    require(LocalSpam::saveConfig(newAccount,newConfig), "save fresh SQLite config");
+    const auto newSa = LocalSpam::directory(newAccount,"spamassassin");
+    const auto newBogo = LocalSpam::directory(newAccount,"bogofilter");
+    require(run(spam,newAccount,newConfig,A::Scan,raw).verdict == V::Spam
+        && QFileInfo::exists(newSa + "/native-sqlite/bayes.sqlite")
+        && !QFileInfo::exists(newSa + "/bayes_toks")
+        && !QFileInfo::exists(newBogo + "/wordlist.db"), "fresh scan selects SQLite without bogus bogo score");
+    require(run(spam,newAccount,newConfig,A::Ham,raw).verdict == V::Learned,
+        "fresh SQLite models learn without migration");
+    QFile selected(newBogo + "/native-sqlite-v1");
+    require(selected.open(QIODevice::ReadOnly) && selected.readAll() == "backend=sqlite\n"
+        && QFileInfo::exists(newBogo + "/native-sqlite/wordlist.db")
+        && !QFileInfo::exists(newBogo + "/wordlist.db"), "first native SQLite wordlist is active");
+    selected.close();
+    require(run(spam,newAccount,newConfig,A::Scan,raw).verdict == V::Ham, "fresh models retain manual ham");
+    require(QFile::remove(newBogo + "/native-sqlite/wordlist.db"), "simulate lost fresh SQLite wordlist");
+    require(run(spam,newAccount,newConfig,A::Scan,raw).verdict == V::Error
+        && !QFileInfo::exists(newBogo + "/wordlist.db"), "never recreate a lost active fresh model");
+    require(QFile::remove(newSa + "/native-sqlite/bayes.sqlite"), "simulate lost fresh SQLite Bayes model");
+    auto saOnly = newConfig; saOnly.engines = {QStringLiteral("spamassassin")};
+    require(LocalSpam::saveConfig(newAccount,saOnly), "check lost Bayes model independently");
+    require(run(spam,newAccount,saOnly,A::Scan,raw).verdict == V::Error
+        && !QFileInfo::exists(newSa + "/bayes_toks"), "never recreate a lost active Bayes model");
+    // Simulate interruption just before first learning was journaled: only
+    // a truly empty, revision-zero, explicitly selected wordlist can resume.
+    const QString pendingAccount = "pending-native-bogo@example.org";
+    auto bogoOnly = newConfig; bogoOnly.engines = {QStringLiteral("bogofilter")};
+    require(LocalSpam::saveConfig(pendingAccount,bogoOnly), "save pending bogo config");
+    require(run(spam,pendingAccount,bogoOnly,A::Scan,raw).verdict == V::Unsure,
+        "cold scan establishes ledger without native learning");
+    const auto pendingDir = LocalSpam::directory(pendingAccount,"bogofilter");
+    require(QDir().mkpath(pendingDir + "/native-sqlite"), "simulate selected untrained directory");
+    QFile pendingMarker(pendingDir + "/native-sqlite-v1");
+    require(pendingMarker.open(QIODevice::WriteOnly) && pendingMarker.write("backend=sqlite\nuntrained=1\n") > 0,
+        "simulate selected untrained marker");
+    pendingMarker.close();
+    require(run(spam,pendingAccount,bogoOnly,A::Scan,raw).verdict == V::Unsure,
+        "pending first learning has no fabricated score");
+    require(run(spam,pendingAccount,bogoOnly,A::Ham,raw).verdict == V::Learned,
+        "empty revision-zero first learning can resume");
+    // Existing legacy models must not be switched just because optional SQL
+    // dependencies appeared later.
+    require(run(spam,b,second,A::Scan,raw).verdict == V::Spam
+        && !QFileInfo::exists(LocalSpam::directory(b,"bogofilter") + "/native-sqlite-v1"),
+        "existing legacy wordlist is not automatically converted");
     c.enabled=false;
     require(LocalSpam::saveConfig(a,c), "disable external filtering");
     require(run(spam,a,c,A::Scan,raw).verdict == V::Error, "disabled cannot run process");

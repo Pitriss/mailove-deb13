@@ -196,3 +196,66 @@ The AppRun hook picks at startup:
 - **Secrets**: qtkeychain talks to the host's Secret Service / KWallet over
   D-Bus. That stays on the host — nothing to bundle — but the host must have a
   keyring/wallet running for "remember password" to work.
+
+### Offline native spam model migration (SQLite)
+
+This is independent of the Mailove SQL training ledger and mail cache. The
+optional local Perl SQLite driver and Bogofilter SQLite executable are needed:
+
+```sh
+sudo apt-get install --no-install-recommends libdbi-perl libdbd-sqlite3-perl bogofilter-bdb bogofilter-sqlite
+```
+
+Keep the original Bogofilter backend installed until its models are converted.
+Close Mailove, including its tray process. Run the isolated synthetic test
+before touching a real model:
+
+```sh
+python3 packaging/migrate-spam-sqlite.py --self-test
+QT_QPA_PLATFORM=offscreen ./build/tests/localspamtest --real-engines-sqlite
+```
+
+Run from the project root using the newly built application/tests. Back up the
+complete Mailove data directory, including its `mailove.db`, any SQLite side
+files, and all antispam model directories, while Mailove is stopped. Then run:
+
+```sh
+python3 packaging/migrate-spam-sqlite.py --check
+python3 packaging/migrate-spam-sqlite.py --apply
+```
+
+Each external command has a 600-second timeout by default. For large models,
+use `--apply --timeout 3600` to allow up to one hour per external command, not
+per entire migration. The helper prints the account hash prefix, filter, phase,
+aggregate record counts, and a heartbeat every 30 seconds while a native tool
+is running. A heartbeat reports elapsed time, not proof of progress. Timeouts
+identify the phase; the incomplete candidate is discarded and completed models
+are skipped on retry. Inspect `--check` before retrying. Do not remove locks
+or activation markers manually.
+
+SpamAssassin restore uses memory journaling and disables synchronous disk
+flushes only on the disposable SQLite candidate, not on the original or active
+models. The ordinary native backup verifies the imported data in a separate
+process. Integrity checks, standalone SQLite staging and fsync before activation
+are unchanged. The synthetic self-test also restores 47,155 binary tokens.
+
+The default XDG paths are used only when unambiguous. Supply `--root` and/or
+`--mail-db` if needed. The helper is deliberately separate from package install
+and does not call apt, access an external server, or transmit message data.
+It leaves existing model files untouched; only after round-trip verification
+it adds `native-sqlite/` and `native-sqlite-v1` in each converted engine folder.
+Old scores become historic because the model revision changes. New/empty
+accounts are not automatically switched by this utility; Mailove selects SQLite
+for genuinely empty native models on first use when the optional driver/tool
+is available. A new Bayes model is initialized from the native version-3 schema;
+Bogofilter creates its own SQLite wordlist on first explicit training. An
+untrained Bogofilter still returns no score. Existing legacy models are never
+implicitly converted, and an unavailable optional driver retains legacy cold
+start compatibility. Restart Mailove after installing the Perl SQLite driver.
+Run `QT_QPA_PLATFORM=offscreen ./build/tests/localspamtest --real-engines-fresh-sqlite`
+to test the new-account path separately from legacy migration. Do not downgrade to
+older Mailove binaries after activation or delete the marker to force fallback:
+subsequent training makes the original model and ledger inconsistent. Restore
+an entire matching offline backup if recovery is needed. An interrupted
+migration lock or incomplete activation must be investigated before retrying.
+TxRep and compiled rules are not enabled in this step.

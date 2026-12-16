@@ -199,7 +199,7 @@ public:
     void resetLocalSpamVerdicts(const QString &account);
     // Full-message fingerprints, scoped to the account, survive folder moves
     // without associating a score with a reused UID or spoofed Message-ID.
-    void storeLocalSpamResults(const QString &account, const QByteArray &fingerprint,
+    bool storeLocalSpamResults(const QString &account, const QByteArray &fingerprint,
                                const QVariantMap &results);
     QVariantMap localSpamResults(const QString &account, const QByteArray &fingerprint);
     void clearLocalSpamResults(const QString &account);

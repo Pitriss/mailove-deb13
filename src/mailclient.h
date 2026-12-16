@@ -320,10 +320,10 @@ public:
     Q_INVOKABLE QVariantMap localSpamStatistics(int index) const;
     Q_INVOKABLE void trainLocalSpamFolder(int index, const QString &folder, bool spam);
     Q_INVOKABLE bool canFindLocalSpam() const;
-    Q_INVOKABLE void findLocalSpam(const QVariantList &rows);
+    Q_INVOKABLE void findLocalSpam(const QVariantList &rows, bool cachedOnly = false);
     Q_INVOKABLE bool canFindLocalSpamInFolder(const QString &account, const QString &folder) const;
     Q_INVOKABLE bool localSpamFolderScanning(const QString &account, const QString &folder) const;
-    Q_INVOKABLE void findLocalSpamInFolder(const QString &account, const QString &folder, bool unreadOnly);
+    Q_INVOKABLE void findLocalSpamInFolder(const QString &account, const QString &folder, bool unreadOnly, bool cachedOnly = false);
     Q_INVOKABLE void cancelLocalSpamFolderScan(const QString &account, const QString &folder);
     // Stable preference key, not the account's reorderable list index.
     // An imported local archive does not receive incoming mail.
@@ -1401,6 +1401,8 @@ private:
         qsizetype moveDisabled = 0, protectedFolder = 0, missingTarget = 0;
         qsizetype userCleared = 0, journalFailed = 0;
         bool unreadOnly = false;
+        bool cachedOnly = false;
+        qsizetype cacheMiss = 0;
         QHash<QString, LocalSpamEngineStats> engines;
         void record(const LocalSpam::Result &result, const LocalSpam::Config &config);
     };
