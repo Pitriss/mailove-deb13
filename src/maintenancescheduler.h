@@ -198,6 +198,8 @@ public:
 Q_SIGNALS:
     /// A breadcrumb for the status line.
     void statusMessage(const QString &text);
+    // A legacy stub on screen may now have its original wire fingerprint.
+    void spamCacheIdentityChanged(const QString &scopedFolder, qint64 uid);
     void errorOccurred(const QString &message);
     void reclaimingChanged();
     void indexRebuildChanged();

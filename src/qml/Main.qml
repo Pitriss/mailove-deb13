@@ -1007,9 +1007,13 @@ Kirigami.ApplicationWindow {
         property string spamAccount: ""
         property bool canFindSpam: false
         property bool spamScanRunning: false
+        property var savedSpamScan: ({})
         function refreshSpamActions() {
             canFindSpam = Mail.canFindLocalSpamInFolder(spamAccount, mailBox)
             spamScanRunning = Mail.localSpamFolderScanning(spamAccount, mailBox)
+            const queue = Mail.notificationAccountKey(Mail.currentAccount) === spamAccount
+                ? Mail.localSpamSettings(Mail.currentAccount).scanQueue : null
+            savedSpamScan = queue && queue.folder === mailBox ? queue : ({})
         }
         function refreshRenameBlocked() {
             renameBlocked = Mail.folderRenameBlockedReason(mailBox)
@@ -1048,8 +1052,8 @@ Kirigami.ApplicationWindow {
             onTriggered: Mail.markFolderRead(folderMenu.mailBox)
         }
         QQC2.MenuItem {
-            text: folderMenu.spamScanRunning ? "Cancel spam scan" : "Find spam in folder"
-            enabled: folderMenu.spamScanRunning || folderMenu.canFindSpam
+            text: folderMenu.spamScanRunning ? (folderMenu.savedSpamScan.pausing ? "Pausing spam scan…" : "Pause spam scan") : "Find spam in folder"
+            enabled: (folderMenu.spamScanRunning && !folderMenu.savedSpamScan.pausing) || folderMenu.canFindSpam
             readonly property var resolvedThemeIcon: ThemeIcons.visibleIcon(folderMenu.spamScanRunning ? "process-stop" : "edit-find",
                 Kirigami.Units.iconSizes.small, Kirigami.Theme.textColor, Kirigami.Theme.backgroundColor)
             icon.name: resolvedThemeIcon.name
@@ -1062,6 +1066,14 @@ Kirigami.ApplicationWindow {
                 else
                     Mail.findLocalSpamInFolder(folderMenu.spamAccount, folderMenu.mailBox, false, false)
             }
+        }
+        QQC2.MenuItem {
+            text: "Resume saved spam scan"
+            visible: !!folderMenu.savedSpamScan.unfinished && !folderMenu.spamScanRunning
+            enabled: folderMenu.savedSpamScan.canResume === true && (folderMenu.savedSpamScan.pending || 0) > 0
+            QQC2.ToolTip.visible: hovered && !!folderMenu.savedSpamScan.blocked
+            QQC2.ToolTip.text: folderMenu.savedSpamScan.blocked || ""
+            onTriggered: Mail.resumeLocalSpamQueue(Mail.currentAccount, false)
         }
         QQC2.MenuItem {
             text: "Find spam in unread messages"

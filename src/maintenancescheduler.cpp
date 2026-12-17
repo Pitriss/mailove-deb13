@@ -4,6 +4,7 @@
 #include "maintenancescheduler.h"
 
 #include "mimeutils.h"
+#include "localspamfingerprint.h"
 
 #include <QFile>
 #include <QLocale>
@@ -137,11 +138,13 @@ void MaintenanceScheduler::reviveBodyWriter()
 static void externalizeAttachments(QList<MailStore::BodyWrite> &batch)
 {
     for (MailStore::BodyWrite &w : batch) {
+        if (!w.parts.isEmpty()) continue; // already a stub, not full MIME
         KMime::Message copy;
         copy.setContent(KMime::CRLFtoLF(w.raw));
         copy.parse();
         w.parts = MimeUtils::stripAttachments(&copy);
         if (!w.parts.isEmpty()) {
+            w.spamWireFingerprint = LocalSpamFingerprint::complete(w.raw);
             copy.assemble();
             w.raw = copy.encodedContent();
         }
@@ -173,6 +176,9 @@ void MaintenanceScheduler::runBodyWriter()
         // caller's message object (which may be on screen) untouched.
         externalizeAttachments(batch);
         MailStore::writeBodiesOn(db, batch);
+        for (const auto &w : batch)
+            if (!w.parts.isEmpty() && !w.spamWireFingerprint.isEmpty())
+                Q_EMIT spamCacheIdentityChanged(w.scopedFolder, w.uid);
         // A body indexed while the folded index is being built lands in the old
         // table, and the copy may already be past that row — so queue it for
         // the background re-indexer, which runs after the swap and heals it.
@@ -191,6 +197,9 @@ void MaintenanceScheduler::runBodyWriter()
     // quit; the migration pause made it a per-launch path.
     externalizeAttachments(rest);
     MailStore::writeBodiesOn(db, rest);
+    for (const auto &w : rest)
+        if (!w.parts.isEmpty() && !w.spamWireFingerprint.isEmpty())
+            Q_EMIT spamCacheIdentityChanged(w.scopedFolder, w.uid);
     db.close();
     // Drop the handle before removeDatabase — a live one is "still in use"
     // to Qt and the removal warns at shutdown (same rule as the scoped

@@ -13,6 +13,7 @@
 
 #include "../src/mailstore.h"
 #include "../src/spamheuristics.h"
+#include "../src/localspamfingerprint.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -92,6 +93,7 @@ int main(int argc, char **argv)
         legacy.setDatabaseName(dir + "/mailove.db");
         if (!legacy.open()) return 2;
         QSqlQuery q(legacy);
+        if (!q.exec("CREATE TABLE bodies(folder TEXT NOT NULL,uid INTEGER NOT NULL,raw BLOB,PRIMARY KEY(folder,uid))")) return 2;
         if (!q.exec("CREATE TABLE local_spam_results(account TEXT NOT NULL,fingerprint TEXT NOT NULL,"
                     "results TEXT NOT NULL,PRIMARY KEY(account,fingerprint))")
             || !q.prepare("INSERT INTO local_spam_results VALUES(?,?,?)")) return 2;
@@ -117,6 +119,15 @@ int main(int argc, char **argv)
     const QString folder = QStringLiteral("INBOX");
     store.setAccountKey(account);
     store.storeFolders(account, {folder});
+
+    check(LocalSpamFingerprint::of("Header: x\r\n\r\nbody\r\n")
+              == QByteArrayLiteral("082a8751c987110d126c789b8f32c7ea9a7975fcce219ccbda7cc9b4f3d3cb69")
+          && LocalSpamFingerprint::of("Header: x\n\nbody\n")
+              == QByteArrayLiteral("082a8751c987110d126c789b8f32c7ea9a7975fcce219ccbda7cc9b4f3d3cb69"),
+          QStringLiteral("original antispam SHA-256 and line-ending normalization unchanged"));
+    check(LocalSpamFingerprint::complete({}).isEmpty()
+          && LocalSpamFingerprint::complete(QByteArray(LocalSpamFingerprint::maxMessage + 1, 'x')).isEmpty(),
+          QStringLiteral("empty and over-limit MIME sources cannot acquire a complete fingerprint"));
 
     out() << "remote_id" << Qt::endl;
 
@@ -202,6 +213,79 @@ int main(int argc, char **argv)
     store.removeMessagesIn(secondAccount, folder, {102});
     store.setSpamVerdictIn(account, folder, 102, refreshed.spamScore, refreshed.spamState, refreshed.spamDetail);
 
+    out() << "local spam feedback" << Qt::endl;
+    const QString evaluation = QStringLiteral("accuracy@example.invalid");
+    const QVariantMap good{{"spamassassin", QVariantMap{{"raw_verdict","spam"},{"verdict","spam"},{"score",8.0},{"threshold",5.0}}},
+                           {"bogofilter", QVariantMap{{"raw_verdict","ham"},{"verdict","ham"},{"score",0.1},{"threshold",0.99}}}};
+    const QVariantMap wrong{{"spamassassin", QVariantMap{{"raw_verdict","ham"},{"verdict","ham"},{"score",1.0},{"threshold",5.0}}},
+                            {"bogofilter", QVariantMap{{"raw_verdict","unsure"},{"verdict","unsure"}}}};
+    auto accuracy = [&] (const QString &engine) {
+        return store.localSpamAccuracy(evaluation).value("engines").toMap().value(engine).toMap();
+    };
+    check(store.storeLocalSpamResults(evaluation,"confirmed-spam",good,"any",1)
+          && store.recordLocalSpamFeedback(evaluation,"confirmed-spam",true), QStringLiteral("snapshot prediction before first label"));
+    check(store.storeLocalSpamResults(evaluation,"confirmed-spam",wrong,"all",2)
+          && store.recordLocalSpamFeedback(evaluation,"confirmed-spam",true)
+          && accuracy("spamassassin").value("accuracy").toDouble() == 100.0
+          && accuracy("spamassassin").value("samples").toInt() == 1
+          && accuracy("@combined").value("accuracy").toDouble() == 100.0,
+          QStringLiteral("later scan and repeat label cannot change original prediction or policy"));
+    check(store.recordLocalSpamFeedback(evaluation,"confirmed-spam",false)
+          && accuracy("spamassassin").value("falsePositiveRate").toDouble() == 100.0
+          && accuracy("spamassassin").value("accuracy").toDouble() == 0.0,
+          QStringLiteral("manual correction updates truth, never prediction"));
+    check(store.storeLocalSpamResults(evaluation,"folder-only",good,"any",1)
+          && store.recordLocalSpamFeedback(evaluation,"folder-only",true,true)
+          && accuracy("spamassassin").value("samples").toInt() == 1,
+          QStringLiteral("bulk training label is excluded from accuracy"));
+    check(store.recordLocalSpamFeedback(evaluation,"folder-only",true)
+          && accuracy("spamassassin").value("samples").toInt() == 2
+          && accuracy("spamassassin").value("accuracy").toDouble() == 50.0,
+          QStringLiteral("individual confirmation can validate the original pretraining sample"));
+    check(store.recordLocalSpamFeedback(evaluation,"no-score",true)
+          && store.storeLocalSpamResults(evaluation,"no-score",good,"any",1)
+          && store.recordLocalSpamFeedback(evaluation,"no-score",true)
+          && accuracy("spamassassin").value("samples").toInt() == 2,
+          QStringLiteral("a message labelled before a prediction never acquires an evaluation sample"));
+    {
+        QSqlQuery q(QSqlDatabase::database(QStringLiteral("mailstore"),false));
+        q.prepare("INSERT INTO spam_training(account,engine,fingerprint,state) VALUES(?,?,?,1)");
+        q.addBindValue(evaluation); q.addBindValue(QStringLiteral("spamassassin")); q.addBindValue(QStringLiteral("already-trained"));
+        check(q.exec() && store.storeLocalSpamResults(evaluation,"already-trained",good,"any",1)
+              && store.recordLocalSpamFeedback(evaluation,"already-trained",true)
+              && accuracy("spamassassin").value("samples").toInt() == 2
+              && accuracy("@combined").value("samples").toInt() == 2,
+              QStringLiteral("known training excludes its own filter and combined predictions"));
+    }
+    check(store.localSpamAccuracy(secondAccount).value("confirmed").toInt() == 0,
+          QStringLiteral("feedback statistics are isolated by account"));
+    store.clearLocalSpamResults(evaluation);
+    check(accuracy("spamassassin").value("samples").toInt() == 2,
+          QStringLiteral("score-cache reset does not delete historical feedback"));
+
+    out() << "local spam reputation statistics" << Qt::endl;
+    const QString txAccount = QStringLiteral("txrep-accuracy@example.invalid");
+    auto withTx = good;
+    auto txItem = withTx.value("spamassassin").toMap();
+    txItem.insert("txrep_factor", 25);
+    txItem.insert("txrep_delta", 1.5);
+    withTx.insert("spamassassin", txItem);
+    check(store.storeLocalSpamResults(txAccount,"with-reputation",withTx,"any",1)
+          && store.localSpamResults(txAccount,"with-reputation").value("spamassassin").toMap().value("txrep_delta").toDouble() == 1.5
+          && store.recordLocalSpamFeedback(txAccount,"with-reputation",true),
+          QStringLiteral("persist actual reputation adjustment and snapshot it before training"));
+    check(store.storeLocalSpamResults(txAccount,"without-reputation",wrong,"any",1)
+          && store.recordLocalSpamFeedback(txAccount,"without-reputation",true)
+          && store.storeLocalSpamResults(txAccount,"with-reputation",wrong,"any",1),
+          QStringLiteral("later scan without TxRep replaces only the live result"));
+    const auto txStats = store.localSpamAccuracy(txAccount).value("txrep").toMap();
+    check(txStats.value("on").toMap().value("accuracy").toDouble() == 100.0
+          && txStats.value("on").toMap().value("samples").toInt() == 1
+          && txStats.value("on").toMap().value("meanDelta").toDouble() == 1.5
+          && txStats.value("off").toMap().value("samples").toInt() == 1
+          && txStats.value("off").toMap().value("accuracy").toDouble() == 0.0,
+          QStringLiteral("separate immutable TxRep on/off accuracy cohorts"));
+
     out() << "local spam folder snapshot" << Qt::endl;
     const QString scanFolder = QStringLiteral("spam-scan-test");
     QList<MessageListModel::Header> scanRows;
@@ -252,6 +336,97 @@ int main(int argc, char **argv)
     check(scanOk && noRemoteCandidates.size() == 1 && noRemoteCandidates.first().remoteId == QLatin1String("1206")
           && store.localSpamCandidate(account, scanFolder, 1206, QStringLiteral("1206"), true, true),
           QStringLiteral("legacy empty remote ID uses the same UID fallback in snapshot and revalidation"));
+    out() << "durable local spam scan queue" << Qt::endl;
+    {
+        const QString qa = QStringLiteral("queue-a@example.invalid");
+        const QString qb = QStringLiteral("queue-b@example.invalid");
+        const QString qf = QStringLiteral("QueueTest");
+        const QVariantMap config{{"enabled", true}, {"txrepFactor", 25}, {"engines", QStringList{"spamassassin","bogofilter"}}};
+        QList<MessageListModel::Header> messages;
+        for (qint64 uid = 1; uid <= 5; ++uid)
+            messages.append(makeHeader(uid, QStringLiteral("queued mail"), QString::number(uid)));
+        store.storeHeadersIn(qa, qf, messages);
+        store.storeHeadersIn(qb, qf, messages);
+        const QString job = store.createLocalSpamQueue(qa, qf, messages, config, false, false, false, true, QStringLiteral("123"));
+        const QString otherJob = store.createLocalSpamQueue(qb, qf, messages, config, true, false, false);
+        auto state = [&] { return store.localSpamQueue(qa); };
+        check(!job.isEmpty() && !otherJob.isEmpty() && job != otherJob
+              && state().value("total").toInt() == 5 && state().value("pending").toInt() == 5
+              && state().value("imapValidity").toString() == QLatin1String("123")
+              && state().value("config").toMap().value("engines").toStringList() == config.value("engines").toStringList(),
+              QStringLiteral("queue snapshot preserves account, identities, settings and original IMAP validity"));
+        check(store.createLocalSpamQueue(qa, qf, messages, config, false, false, false).isEmpty()
+              && state().value("jobId").toString() == job,
+              QStringLiteral("an unfinished queue cannot silently be replaced"));
+        check(store.finishLocalSpamQueueItem(qa, job, 1, QStringLiteral("1"), QStringLiteral("ham"))
+              && store.finishLocalSpamQueueItem(qa, job, 1, QStringLiteral("1"), QStringLiteral("spam"))
+              && !store.finishLocalSpamQueueItem(qb, job, 2, QStringLiteral("2"), QStringLiteral("ham"))
+              && state().value("ham").toInt() == 1 && state().value("spam").toInt() == 0
+              && store.localSpamQueue(qb).value("pending").toInt() == 5,
+              QStringLiteral("checkpoints are immutable and account scoped"));
+        bool ok = false;
+        auto pending = store.pendingLocalSpamQueue(qa, job, &ok);
+        check(ok && pending.size() == 4 && pending.first().uid == 2,
+              QStringLiteral("resume loads only pending identities"));
+        check(store.finishLocalSpamQueueItem(qa, job, 2, QStringLiteral("2"), QStringLiteral("failed"))
+              && state().value("failed").toInt() == 1 && state().value("pending").toInt() == 3
+              && store.retryLocalSpamQueue(qa, job) && state().value("failed").toInt() == 0
+              && state().value("pending").toInt() == 4,
+              QStringLiteral("failed items require explicit retry; counters stay consistent"));
+        store.removeMessagesIn(qa, qf, {2});
+        store.storeHeadersIn(qa, qf, {messages.at(1)}); // identical UID and remote ID, new row
+        check(!store.localSpamQueueItemPending(qa, job, 2, QStringLiteral("2"))
+              && state().value("skipped").toInt() == 1,
+              QStringLiteral("deleted identity cannot be resurrected by a reused UID"));
+        auto changed = messages.at(2);
+        changed.remoteId = QStringLiteral("new-opaque-id");
+        store.storeHeadersIn(qa, qf, {changed});
+        check(!store.localSpamQueueItemPending(qa, job, 3, QStringLiteral("3"))
+              && state().value("skipped").toInt() == 2,
+              QStringLiteral("changed opaque identity invalidates the old queued item"));
+        MailStore::JournalOp move;
+        move.account = qa; move.folder = qf; move.target = QStringLiteral("QueueSpam"); move.op = QStringLiteral("move");
+        move.uids = {4}; move.remoteIds = {QStringLiteral("4")};
+        {
+            QSqlQuery q(QSqlDatabase::database(QStringLiteral("mailstore"), false));
+            check(q.exec(QStringLiteral("CREATE TRIGGER queue_test_fail_move BEFORE INSERT ON journal BEGIN SELECT RAISE(ABORT,'test failure'); END")),
+                  QStringLiteral("install isolated journal failure fixture"));
+            check(store.appendLocalSpamQueueMove(move, job, false) == 0
+                  && store.localSpamQueueItemPending(qa, job, 4, QStringLiteral("4"))
+                  && store.localSpamCandidate(qa, qf, 4, QStringLiteral("4"), true)
+                  && store.journalOps(qa).isEmpty() && state().value("moves").toInt() == 0,
+                  QStringLiteral("journal failure rolls back checkpoint and message hide"));
+            check(q.exec(QStringLiteral("DROP TRIGGER queue_test_fail_move")), QStringLiteral("remove journal failure fixture"));
+        }
+        const qint64 moveId = store.appendLocalSpamQueueMove(move, job, false);
+        check(moveId > 0 && !store.localSpamCandidate(qa, qf, 4, QStringLiteral("4"), true)
+              && state().value("moves").toInt() == 1 && state().value("spam").toInt() == 1
+              && store.journalOps(qa).size() == 1
+              && store.appendLocalSpamQueueMove(move, job, false) == 0
+              && store.journalOps(qa).size() == 1,
+              QStringLiteral("journal, provisional hide and checkpoint are atomic and cannot be replayed twice"));
+        // Reopening the exact same persisted data, including an unfinished job.
+        const QString compacted = MailStore::databaseFilePath() + QStringLiteral(".queue-test-copy");
+        QString error;
+        check(MailStore::vacuumInto(compacted, &error) && store.swapInCompacted(compacted, &error),
+              QStringLiteral("queue survives closing and reopening the database (%1)").arg(error));
+        pending = store.pendingLocalSpamQueue(qa, job, &ok);
+        check(ok && pending.size() == 1 && pending.first().uid == 5
+              && state().value("processed").toInt() == 4 && state().value("moves").toInt() == 1
+              && store.journalOps(qa).size() == 1,
+              QStringLiteral("after restart only unprocessed item remains, committed move is retained"));
+        check(store.invalidateLocalSpamQueue(qa, qf) && state().value("invalidated").toBool()
+              && store.pendingLocalSpamQueue(qa, job, &ok).isEmpty()
+              && !store.localSpamQueueItemPending(qa, job, 5, QStringLiteral("5")),
+              QStringLiteral("folder reset blocks all outstanding identities"));
+        check(store.discardLocalSpamQueue(qa, job) && state().isEmpty()
+              && store.journalOps(qa).size() == 1 && store.localSpamQueue(qb).value("pending").toInt() == 5,
+              QStringLiteral("discard removes only queue metadata, not journal or another account"));
+        check(store.discardLocalSpamQueue(qb, otherJob), QStringLiteral("discard isolated second queue"));
+        if (moveId > 0) store.dropJournalOp(moveId);
+        store.removeMessagesIn(qa, qf, {1,2,3,4,5});
+        store.removeMessagesIn(qb, qf, {1,2,3,4,5});
+    }
     store.removeMessagesIn(account, scanFolder, {1206});
     store.removeMessagesIn(account, scanFolder, [&scanRows] {
         QList<qint64> ids;

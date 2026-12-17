@@ -196,13 +196,35 @@ public:
     QList<MessageListModel::Header> localSpamFolderCandidates(const QString &account,
                                                              const QString &folder, bool unreadOnly,
                                                              bool *ok = nullptr);
+    // Durable manual scan snapshot; one retained queue per account. No bodies
+    // or training payloads are duplicated. Terminal outcomes are immutable
+    // except explicit retry of failures.
+    QVariantMap localSpamQueue(const QString &account) const;
+    QString createLocalSpamQueue(const QString &account, const QString &folder,
+        const QList<MessageListModel::Header> &rows, const QVariantMap &config,
+        bool selected, bool unreadOnly, bool cachedOnly, bool imap = false, const QString &imapValidity = {});
+    QList<MessageListModel::Header> pendingLocalSpamQueue(const QString &account,
+        const QString &job, bool *ok = nullptr) const;
+    bool localSpamQueueItemPending(const QString &account, const QString &job,
+        qint64 uid, const QString &remoteId) const;
+    bool finishLocalSpamQueueItem(const QString &account, const QString &job,
+        qint64 uid, const QString &remoteId, const QString &outcome);
+    bool retryLocalSpamQueue(const QString &account, const QString &job);
+    bool discardLocalSpamQueue(const QString &account, const QString &job = {});
+    bool invalidateLocalSpamQueue(const QString &account, const QString &folder);
     void resetLocalSpamVerdicts(const QString &account);
     // Full-message fingerprints, scoped to the account, survive folder moves
     // without associating a score with a reused UID or spoofed Message-ID.
     bool storeLocalSpamResults(const QString &account, const QByteArray &fingerprint,
-                               const QVariantMap &results);
+                               const QVariantMap &results, const QString &policy = {}, int requiredVotes = 0);
+    // Capture only predictions that existed before explicit feedback/training.
+    // An individually confirmed label can correct the truth, not the snapshot.
+    bool recordLocalSpamFeedback(const QString &account, const QByteArray &fingerprint,
+                                 bool spam, bool folderTraining = false);
+    QVariantMap localSpamAccuracy(const QString &account) const;
     QVariantMap localSpamResults(const QString &account, const QByteArray &fingerprint);
     void clearLocalSpamResults(const QString &account);
+    void clearLocalSpamFeedback(const QString &account);
     QList<qint64> completeTrainingUids(const QString &account, const QString &folder, int limit);
     QByteArray completeTrainingBody(const QString &account, const QString &folder, qint64 uid);
     /// One cached message's raw bytes, for the recipient backfill.
@@ -446,6 +468,11 @@ public:
         qint64 stored = 0;///< bytes on disk after compression
         int codec = 0;    ///< 0 = raw, 1 = zstd
     };
+    // Identity of a cache stub AND its detached payloads, not a training key.
+    // Never use a reassembled MIME message as if it were the original source.
+    static QByteArray spamCacheIdentity(const QByteArray &stub, const QList<PartRef> &parts);
+    QByteArray cachedSpamWireFingerprint(const QString &account, const QString &folder,
+                                        qint64 uid, const QByteArray &cacheIdentity);
     /// Records the parts lifted out of one message and takes a reference on
     /// each payload. Call inside the same transaction as its stub write.
     void storeParts(const QString &folder, qint64 uid, const QList<PartRef> &parts);
@@ -488,6 +515,7 @@ public:
         QByteArray raw;       ///< the stub: message with big payloads removed
         QString indexText;
         QList<PartRef> parts; ///< payloads lifted into the file store
+        QByteArray spamWireFingerprint; ///< hash of complete MIME before lifting payloads
     };
     /// Writes a batch of bodies in a single transaction on \a db. Storing a
     /// ~100 KB blob plus its FTS rows costs tens of ms, so the GUI thread does
@@ -793,6 +821,8 @@ public:
     /// \a op.queuedAt are filled in from the open account and the clock when
     /// left empty.
     qint64 appendJournalOp(JournalOp op);
+    // Atomically commits the scan outcome, provisional hide and journal entry.
+    qint64 appendLocalSpamQueueMove(JournalOp op, const QString &job, bool unreadOnly);
     /// Live ops of \a account, oldest first — the replay work list.
     QList<JournalOp> journalOps(const QString &account) const;
     /// Ops of \a account that were given up on, newest first.

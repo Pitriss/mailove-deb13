@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "localspam.h"
+#include "localspamdisplay.h"
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QDateTime>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -16,8 +18,11 @@
 #include "localspamledger.h"
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QtEndian>
+#include <cstdio>
 #include <cmath>
 #include <cstdlib>
+#include <utility>
 
 namespace {
 void require(bool ok, const char *why)
@@ -33,7 +38,8 @@ void script(const QString &path, const QByteArray &body)
     require(f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner), "chmod fake executable");
 }
 LocalSpam::Result run(LocalSpam &spam, const QString &key, const LocalSpam::Config &c,
-                      LocalSpam::Action a, const QByteArray &raw, QVariantMap diagnostics = {})
+                      LocalSpam::Action a, const QByteArray &raw, QVariantMap diagnostics = {},
+                      const std::function<bool()> &valid = {})
 {
     QEventLoop loop;
     bool finished = false;
@@ -42,13 +48,73 @@ LocalSpam::Result run(LocalSpam &spam, const QString &key, const LocalSpam::Conf
         result = r;
         finished = true;
         loop.quit();
-    }, diagnostics);
+    }, diagnostics, valid);
     if (!finished) {
         QTimer::singleShot(70000, &loop, &QEventLoop::quit);
         loop.exec();
     }
     require(finished, "async callback deadline");
     return result;
+}
+
+QList<LocalSpam::Result> runBatch(LocalSpam &spam, const QString &key, const LocalSpam::Config &c,
+                                 const QList<QByteArray> &messages, bool valid = true)
+{
+    QEventLoop loop;
+    QList<LocalSpam::Result> results(messages.size());
+    QList<bool> seen(messages.size(), false);
+    qsizetype remaining = messages.size();
+    QList<LocalSpam::ScanRequest> requests;
+    for (qsizetype i = 0; i < messages.size(); ++i) {
+        requests.append({messages.at(i), [&, i](const LocalSpam::Result &r) {
+            require(!seen.at(i), "batch callback exactly once");
+            seen[i] = true;
+            results[i] = r;
+            if (--remaining == 0) loop.quit();
+        }, {}, [valid] { return valid; }});
+    }
+    spam.submitBatch(key, c, std::move(requests));
+    if (remaining) {
+        QTimer::singleShot(150000, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    require(remaining == 0, "all batch callbacks delivered");
+    return results;
+}
+
+// Synthetic binary protocol fixture. The real Perl/native path is exercised
+// independently by the opt-in fresh/migrated integration tests.
+int fakeSaBatch(const QStringList &args)
+{
+    QString nonce;
+    QStringList paths;
+    for (const auto &arg : args) {
+        if (arg.startsWith("add_header all Mailove-Result ")) nonce = arg.section(' ', 3, 3);
+        if (arg.startsWith(":file:")) paths.append(arg.mid(6));
+    }
+    if (nonce.size() != 32 || paths.size() < 2) return 3;
+    QFile output;
+    if (!output.open(stdout, QIODevice::WriteOnly)) return 3;
+    const auto mode = qgetenv("MAILOVE_TEST_BATCH_MODE");
+    for (qsizetype i = paths.size(); i > 0; --i) {
+        QFile f(paths.at(i - 1));
+        if (!f.open(QIODevice::ReadOnly)) return 3;
+        const bool clean = f.readAll().contains("clean");
+        const QByteArray header = "X-Spam-Mailove-Result: " + nonce.toLatin1()
+            + (clean ? " No -1.0\n\n" : " Yes 9.0\n\n");
+        QByteArray frame(12, '\0');
+        qToBigEndian<quint32>(quint32(i), frame.data());
+        qToBigEndian<quint32>(1, frame.data() + 4);
+        qToBigEndian<quint32>(quint32(header.size()), frame.data() + 8);
+        frame += header;
+        if (output.write(frame) != frame.size() || !output.flush()) return 3;
+        if (mode == "partial") return 3;
+        if (mode == "duplicate") {
+            if (output.write(frame) != frame.size() || !output.flush()) return 3;
+            return 0;
+        }
+    }
+    return 0;
 }
 
 // Exercise the installed programs with an isolated, temporary account. This
@@ -207,6 +273,192 @@ int realEngines(bool migrate = false, bool freshSqlite = false)
             && r.results.value("bogofilter").toMap().contains("score"), "both migrated engines produce real scores");
         qInfo("localspamtest: native SQLite migration integration passed");
     }
+    if (migrate || freshSqlite) {
+        const QList<QByteArray> samples{ham, gtube, junk};
+        for (const bool xs : {false, true}) {
+            c.compiledRules = xs;
+            c.batchSize = 50;
+            require(LocalSpam::saveConfig(key, c), "save native batch config");
+            QList<LocalSpam::Result> singles;
+            for (const auto &sample : samples) singles.append(run(spam,key,c,A::Scan,sample));
+            const auto batched = runBatch(spam,key,c,samples);
+            for (qsizetype i = 0; i < samples.size(); ++i) {
+                require(batched.at(i).verdict == singles.at(i).verdict && batched.at(i).verdict != V::Error,
+                        "native batch matches single aggregate verdict");
+                for (const auto &engine : c.engines) {
+                    const auto a = singles.at(i).results.value(engine).toMap();
+                    const auto b = batched.at(i).results.value(engine).toMap();
+                    require(a.value("score") == b.value("score") && a.value("raw_verdict") == b.value("raw_verdict")
+                            && a.value("verdict") == b.value("verdict") && a.value("manual_override") == b.value("manual_override")
+                            && a.value("model_revision") == b.value("model_revision"), "native batch preserves scores and manual decisions");
+                    if (engine == "spamassassin") {
+                        require(b.value("batch_size").toInt() == samples.size(), "native batch path actually used");
+                        require(b.contains("xs_calls") && (xs || b.value("xs_calls").toInt() == 0), "native compiled toggle is respected");
+                    }
+                }
+            }
+        }
+        qInfo("localspamtest: real native SQLite batch equivalence passed (XS off/on)");
+    }
+    if (freshSqlite) {
+        c.engines = {QStringLiteral("spamassassin")};
+        c.compiledRules = true;
+        c.txrep = true;
+        c.txrepFactor = 25;
+        require(LocalSpam::saveConfig(key, c), "save isolated native TxRep configuration");
+        const QByteArray date = QDateTime::currentDateTimeUtc().toString(Qt::RFC2822Date).toLatin1();
+        QList<QByteArray> probes;
+        for (int i = 1; i <= 3; ++i) {
+            // Deliberately reuse an untrusted Message-ID; the complete MIME
+            // fingerprints must still identify three distinct messages.
+            probes.append("From: <txrep-probe@example.invalid>\r\nTo: <recipient@example.invalid>\r\nDate: " + date
+                + "\r\nMessage-ID: <shared@example.invalid>\r\nSubject: Mailove reputation test " + QByteArray::number(i)
+                + "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nSynthetic reputation test "
+                + QByteArray::number(i) + ".\r\n");
+        }
+        auto first = run(spam,key,c,A::Scan,probes.first());
+        require(first.verdict != V::Error && first.results.value("spamassassin").toMap().contains("txrep_delta"),
+                "native TxRep single scan returns actual adjustment");
+        auto batched = runBatch(spam,key,c,probes);
+        for (const auto &result : batched) {
+            const auto item = result.results.value("spamassassin").toMap();
+            require(result.verdict != V::Error && item.value("batch_size").toInt() == 3
+                    && item.value("txrep_factor").toInt() == 25 && item.contains("txrep_delta"),
+                    "native TxRep batch commits and returns per-message adjustments");
+        }
+        const QString path = LocalSpam::directory(key, "spamassassin") + "/native-sqlite/txrep.sqlite";
+        auto snapshot = [&] {
+            const QString connection = QStringLiteral("txrep-test-snapshot");
+            QList<QStringList> rows;
+            {
+                auto db = QSqlDatabase::addDatabase("QSQLITE", connection);
+                db.setDatabaseName(path);
+                db.setConnectOptions("QSQLITE_OPEN_READONLY");
+                require(db.open(), "read isolated TxRep database");
+                QSqlQuery q(db);
+                require(q.exec("SELECT COUNT(*) FROM mailove_txrep_seen") && q.next() && q.value(0).toInt() == 3,
+                        "three distinct fingerprints recorded, not four observations");
+                require(q.exec("SELECT SUM(msgcount) FROM txrep WHERE email='txrep-probe@example.invalid'")
+                        && q.next() && q.value(0).toInt() == 3, "native sender count matches distinct messages");
+                require(q.exec("SELECT username,email,ip,signedby,msgcount,totscore FROM txrep ORDER BY username,email,ip,signedby"),
+                        "read native reputation records");
+                while (q.next()) {
+                    QStringList row;
+                    for (int i = 0; i < 6; ++i) row.append(q.value(i).toString());
+                    rows.append(row);
+                }
+                q.finish();
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(connection);
+            return rows;
+        };
+        const auto initial = snapshot();
+        const auto repeated = runBatch(spam,key,c,probes);
+        for (const auto &result : repeated) require(result.verdict != V::Error, "repeat TxRep batch succeeds");
+        require(snapshot() == initial, "repeated scans cannot grow or alter reputation records");
+        auto measurement = repeated.first().results;
+        auto item = measurement.value("spamassassin").toMap();
+        item.insert("scanned_at", qint64(123));
+        measurement.insert("spamassassin", item);
+        require(!LocalSpam::recalculate(key,c,LocalSpam::fingerprint(probes.first()),measurement,projected),
+                "TxRep historic scores require a real scan");
+        auto manualSnapshot = [&](int expectedLabels, int expectedSpam, int expectedHam) {
+            const QString connection = QStringLiteral("txrep-test-manual-snapshot");
+            QList<QStringList> rows;
+            {
+                auto db = QSqlDatabase::addDatabase("QSQLITE", connection);
+                db.setDatabaseName(path);
+                db.setConnectOptions("QSQLITE_OPEN_READONLY");
+                require(db.open(), "read isolated TxRep manual labels");
+                QSqlQuery q(db);
+                require(q.exec("PRAGMA user_version") && q.next() && q.value(0).toInt() == 1,
+                        "manual reputation schema is active");
+                require(q.exec("SELECT COUNT(*),COALESCE(SUM(label=1),0),COALESCE(SUM(label=2),0) FROM mailove_txrep_manual")
+                        && q.next() && q.value(0).toInt() == expectedLabels && q.value(1).toInt() == expectedSpam
+                        && q.value(2).toInt() == expectedHam, "exact number and class of reputation labels");
+                require(q.exec("SELECT COUNT(DISTINCT m.fingerprint),COALESCE(SUM(CASE m.label WHEN 1 THEN 20 ELSE -20 END),0) "
+                               "FROM mailove_txrep_manual m WHERE EXISTS(SELECT 1 FROM mailove_txrep_manual_keys k "
+                               "WHERE k.fingerprint=m.fingerprint AND k.email='txrep-probe@example.invalid')")
+                        && q.next() && q.value(0).toInt() == expectedLabels
+                        && q.value(1).toInt() == (expectedSpam - expectedHam) * 20,
+                        "each confirmed sender contributes exactly one signed manual observation");
+                require(q.exec("SELECT fingerprint,email,ip,signedby FROM mailove_txrep_manual_keys ORDER BY 1,2,3,4"),
+                        "read immutable manual reputation identity keys");
+                while (q.next()) {
+                    QStringList row;
+                    for (int i = 0; i < 4; ++i) row.append(q.value(i).toString());
+                    rows.append(row);
+                }
+                q.finish();
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(connection);
+            return rows;
+        };
+        require(manualSnapshot(0,0,0).isEmpty(), "scanning does not fabricate manual evidence");
+        require(run(spam,key,c,A::Spam,probes.first()).verdict == V::Learned && snapshot() == initial,
+                "manual SPAM updates evidence but leaves native observations intact");
+        const auto firstKeys = manualSnapshot(1,1,0);
+        require(!firstKeys.isEmpty(), "native learner supplies actual sender identity keys");
+        require(run(spam,key,c,A::Spam,probes.first()).verdict == V::Learned
+                && manualSnapshot(1,1,0) == firstKeys && snapshot() == initial,
+                "repeated SPAM is exactly idempotent");
+        require(run(spam,key,c,A::Ham,probes.first()).verdict == V::Learned
+                && manualSnapshot(1,0,1) == firstKeys && snapshot() == initial,
+                "SPAM to HAM changes only one label, not its keys or native observations");
+        // Compare the actual adjustment for a new message against the same
+        // isolated native model with the manual overlay absent. The native
+        // table must receive only the new scan observation, not the overlay.
+        const QString saved = path + ".test-snapshot";
+        require(!QFileInfo::exists(path + "-wal") && QFile::copy(path, saved), "save disposable reputation model");
+        const QByteArray extra = probes.last() + "New independent reputation sample.\r\n";
+        const auto withManual = run(spam,key,c,A::Scan,extra);
+        require(withManual.verdict != V::Error, "scan new mail with manual reputation overlay");
+        const double withDelta = withManual.results.value("spamassassin").toMap().value("txrep_delta").toDouble();
+        auto restore = [&] {
+            require(!QFileInfo::exists(path + "-wal") && QFile::remove(path) && QFile::copy(saved,path),
+                    "restore only the isolated test reputation model");
+        };
+        restore();
+        {
+            const QString connection = QStringLiteral("txrep-test-no-overlay");
+            {
+                auto db = QSqlDatabase::addDatabase("QSQLITE", connection);
+                db.setDatabaseName(path);
+                require(db.open(), "open disposable comparison model");
+                QSqlQuery q(db);
+                require(db.transaction() && q.exec("DELETE FROM mailove_txrep_manual_keys")
+                        && q.exec("DELETE FROM mailove_txrep_manual") && db.commit(), "remove only comparison overlay");
+                q.finish();
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(connection);
+        }
+        const auto withoutManual = run(spam,key,c,A::Scan,extra);
+        require(withoutManual.verdict != V::Error, "scan same new mail without manual reputation overlay");
+        const double withoutDelta = withoutManual.results.value("spamassassin").toMap().value("txrep_delta").toDouble();
+        require(withDelta < withoutDelta, "confirmed HAM decreases a new sender's actual TxRep adjustment");
+        restore();
+        require(QFile::remove(saved), "remove isolated comparison snapshot");
+        c.txrep = false;
+        require(LocalSpam::saveConfig(key, c), "disable isolated TxRep");
+        require(!LocalSpam::recalculate(key,c,LocalSpam::fingerprint(probes.first()),measurement,projected),
+                "disabling TxRep cannot reuse a reputation-influenced score");
+        require(run(spam,key,c,A::Scan,probes.first()).verdict != V::Error && snapshot() == initial
+                && manualSnapshot(1,0,1) == firstKeys, "disabled TxRep scoring leaves reputation untouched");
+        require(run(spam,key,c,A::Spam,probes.first()).verdict == V::Learned
+                && manualSnapshot(1,1,0) == firstKeys && snapshot() == initial,
+                "correction synchronizes existing evidence even with scoring off");
+        require(run(spam,key,c,A::Ham,probes.at(1)).verdict == V::Learned
+                && manualSnapshot(1,1,0) == firstKeys, "scoring off creates no new reputation evidence");
+        c.txrep = true;
+        require(LocalSpam::saveConfig(key, c), "reenable isolated TxRep");
+        require(run(spam,key,c,A::Ham,probes.at(1)).verdict == V::Learned
+                && !manualSnapshot(2,1,1).isEmpty() && snapshot() == initial,
+                "explicit training can add missing reputation evidence for an already Bayes-learned message");
+        qInfo("localspamtest: native TxRep scan/batch, reversible manual labels, effective overlay and Bayes relearning passed");
+    }
     qInfo("localspamtest: real-engine integration checks passed; no production mail or database used");
     return 0;
 }
@@ -243,6 +495,7 @@ void mockWordlist(const QString &account)
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
+    if (app.arguments().contains(QStringLiteral("--fake-sa-batch"))) return fakeSaBatch(app.arguments());
     QTemporaryDir tmp;
     require(tmp.isValid(), "temporary dir");
     qputenv("XDG_DATA_HOME", tmp.path().toUtf8());
@@ -250,6 +503,33 @@ int main(int argc, char **argv)
     if (app.arguments().contains(QStringLiteral("--real-engines-fresh-sqlite"))) return realEngines(false, true);
     if (app.arguments().contains(QStringLiteral("--real-engines-sqlite"))) return realEngines(true);
     if (app.arguments().contains(QStringLiteral("--real-engines"))) return realEngines();
+    // Viewer-only TxRep component: a zero adjustment must not be hidden, and
+    // a scan without reputation must never be shown as an invented zero.
+    {
+        using LocalSpamDisplay::txrepRow;
+        QVariantMap sa{{"score", 12.5}, {"verdict", QStringLiteral("spam")}};
+        require(txrepRow(sa, false, 25).isEmpty(), "no TxRep row if disabled and never measured");
+        auto row = txrepRow(sa, true, 25);
+        require(row.value("verdict").toString() == "unscanned" && !row.contains("score"),
+                "enabled TxRep without a measurement is not a numeric zero");
+        sa.insert("txrep_factor", 25);
+        for (double delta : {0.0, 1.25, -0.75}) {
+            sa.insert("txrep_delta", delta);
+            row = txrepRow(sa, true, 25);
+            require(row.value("component").toString() == "txrep" && row.contains("score")
+                && row.value("score").toDouble() == delta && !row.value("historical").toBool()
+                && !row.contains("threshold") && !row.contains("verdict"),
+                "actual positive, negative and zero adjustments are display-only");
+        }
+        require(txrepRow(sa, true, 50).value("historical").toBool()
+            && txrepRow(sa, false, 25).value("historical").toBool(),
+            "last measured adjustment stays visible when settings change");
+        sa.remove("txrep_delta");
+        require(!txrepRow(sa, true, 25).contains("score"), "missing adjustment remains unscanned");
+        sa.insert("verdict", QStringLiteral("error"));
+        require(txrepRow(sa, true, 25).value("verdict").toString() == "error",
+                "failed SA scan does not invent a TxRep result");
+    }
     // Preserve the original mock DBM/BDB fixtures. Explicitly exercise fresh
     // automatic model selection separately below, without system filters.
     LocalSpam::useLegacyFixtureForTests(true);
@@ -309,6 +589,40 @@ exit 0
     auto second = c; second.folder = "Junk B"; second.intensities["bogofilter"] = 75;
     require(LocalSpam::saveConfig(b, second), "save second config");
     require(LocalSpam::config(a) == c && LocalSpam::config(b) == second, "per-account config");
+    // Exercise the same map round trip used by MailClient/QML, and inspect
+    // the actual INI rather than only testing the in-memory Config struct.
+    const QString reputationAccount = "txrep-settings@example.org";
+    auto reputationConfig = c;
+    reputationConfig.engines = {QStringLiteral("spamassassin"), QStringLiteral("bogofilter")};
+    require(LocalSpam::saveConfig(reputationAccount, reputationConfig), "initial reputation settings");
+    auto form = LocalSpam::config(reputationAccount).toMap();
+    form.insert("txrep", true);
+    form.insert("txrepFactor", 37);
+    auto requested = LocalSpam::Config::fromMap(form);
+    require(LocalSpam::saveConfig(reputationAccount, requested)
+        && LocalSpam::config(reputationAccount) == requested, "persist TxRep enable and factor");
+    {
+        QSettings ini(LocalSpam::directory(reputationAccount) + "/settings.ini", QSettings::IniFormat);
+        require(ini.contains("txrep") && ini.value("txrep").toBool()
+            && ini.contains("txrepFactor") && ini.value("txrepFactor").toInt() == 37,
+            "TxRep settings are present in the account INI");
+    }
+    form = LocalSpam::config(reputationAccount).toMap();
+    form.insert("txrepFactor", 0);
+    requested = LocalSpam::Config::fromMap(form);
+    require(LocalSpam::saveConfig(reputationAccount, requested)
+        && LocalSpam::config(reputationAccount) == requested && requested.txrep && requested.txrepFactor == 0,
+        "zero reputation factor persists while enabled");
+    form.insert("txrep", false);
+    requested = LocalSpam::Config::fromMap(form);
+    require(LocalSpam::saveConfig(reputationAccount, requested)
+        && LocalSpam::config(reputationAccount) == requested && !requested.txrep,
+        "disabling TxRep persists");
+    require(LocalSpam::config(a) == c && LocalSpam::config(b) == second,
+        "TxRep setting changes do not affect other accounts");
+    require(LocalSpam::Config::fromMap(QJsonDocument::fromJson(
+        QJsonDocument::fromVariant(requested.toMap()).toJson(QJsonDocument::Compact)).toVariant().toMap()) == requested,
+        "persisted scan queue JSON round trip preserves complete filter configuration");
     require(LocalSpam::directory(a, c.engines.first()) != LocalSpam::directory(b, c.engines.first()), "per-account directories");
     require(LocalSpam::available("bogofilter") && LocalSpam::available("spamassassin"), "detect optional programs");
     // These mock classifiers stand in for existing trained databases. The
@@ -317,6 +631,8 @@ exit 0
     mockWordlist(b);
     const QByteArray raw = "Subject: sample\r\n\r\nHello\r\n";
     require(LocalSpam::fingerprint(raw) == LocalSpam::fingerprint("Subject: sample\n\nHello\n"), "line endings normalize");
+    require(run(spam,a,c,A::Scan,raw,{},[] { return false; }).verdict == V::Error,
+        "obsolete queued single scan cannot start a classifier");
     auto withScanTime = [](QVariantMap results) {
         for (auto i = results.begin(); i != results.end(); ++i) {
             auto item = i.value().toMap();
@@ -672,8 +988,10 @@ exit 0
     // Simulate the optional native SQL programs without depending on the
     // system's Perl modules or installed Bogofilter backends. Both real
     // integrations above remain opt-in and use the actual native programs.
+    qputenv("MAILOVE_TEST_BINARY", QCoreApplication::applicationFilePath().toUtf8());
     script(tmp.path()+"/perl", R"SH(#!/bin/sh
 [ "$*" = '-T -MDBI -MDBD::SQLite -MMail::SpamAssassin -MMail::SpamAssassin::BayesStore::SQL -e 1' ] && exit 0
+for arg in "$@"; do case "$arg" in :file:*) exec "$MAILOVE_TEST_BINARY" --fake-sa-batch "$@";; esac; done
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
 [ "$#" -gt 1 ] || exit 3
 shift
@@ -716,6 +1034,28 @@ exit 3
         && !QFileInfo::exists(newBogo + "/wordlist.db"), "first native SQLite wordlist is active");
     selected.close();
     require(run(spam,newAccount,newConfig,A::Scan,raw).verdict == V::Ham, "fresh models retain manual ham");
+    const QList<QByteArray> batchSamples{raw, raw + "clean", raw + "distinct"};
+    const auto nativeBatch = runBatch(spam,newAccount,newConfig,batchSamples);
+    require(nativeBatch.at(0).verdict == V::Ham && nativeBatch.at(1).verdict == V::Ham
+            && nativeBatch.at(2).verdict == V::Spam, "reverse-order native frames are matched to original messages");
+    for (const auto &result : nativeBatch)
+        require(result.results.value("spamassassin").toMap().value("batch_size").toInt() == 3,
+                "synthetic native batch path actually used");
+    qputenv("MAILOVE_TEST_BATCH_MODE", "partial");
+    const auto partial = runBatch(spam,newAccount,newConfig,batchSamples);
+    qunsetenv("MAILOVE_TEST_BATCH_MODE");
+    require(partial.at(2).results.value("spamassassin").toMap().value("batch_size").toInt() == 3
+        && partial.at(0).results.value("spamassassin").toMap().value("batch_size").toInt() == 1
+        && partial.at(1).results.value("spamassassin").toMap().value("batch_size").toInt() == 1,
+        "partial batch retries only unfinished messages");
+    qputenv("MAILOVE_TEST_BATCH_MODE", "duplicate");
+    const auto corrupt = runBatch(spam,newAccount,newConfig,batchSamples);
+    qunsetenv("MAILOVE_TEST_BATCH_MODE");
+    for (const auto &result : corrupt)
+        require(result.verdict != V::Error && result.results.value("spamassassin").toMap().value("batch_size").toInt() == 1,
+                "duplicate frame fails closed and retries single");
+    const auto cancelled = runBatch(spam,newAccount,newConfig,batchSamples,false);
+    for (const auto &result : cancelled) require(result.verdict == V::Error, "cancelled group cannot classify");
     require(QFile::remove(newBogo + "/native-sqlite/wordlist.db"), "simulate lost fresh SQLite wordlist");
     require(run(spam,newAccount,newConfig,A::Scan,raw).verdict == V::Error
         && !QFileInfo::exists(newBogo + "/wordlist.db"), "never recreate a lost active fresh model");

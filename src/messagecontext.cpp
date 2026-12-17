@@ -4,6 +4,7 @@
 #include "messagecontext.h"
 
 #include "mailclient.h"
+#include "localspamdisplay.h"
 #include "pgpengine.h"
 #include "securewipe.h"
 #include "viewersecurity.h"
@@ -14,6 +15,13 @@ MessageContext::MessageContext(MailClient *client)
 {
     connect(client, &MailClient::localSpamChanged, this, &MessageContext::localSpamScoresChanged);
     connect(this, &MessageContext::messageChanged, this, &MessageContext::localSpamScoresChanged);
+    connect(client, &MailClient::localSpamCacheIdentityChanged, this,
+        [this](const QString &scope, qint64 uid) {
+            if (m_hasMessage && m_localSpamFingerprint.isEmpty() && !m_localSpamCacheIdentity.isEmpty()
+                && !m_localSpamAccount.isEmpty() && m_uid == uid
+                && scope == m_localSpamAccount + QChar(0x1f) + m_folder)
+                Q_EMIT localSpamScoresChanged();
+        });
 }
 
 QVariantList MessageContext::localSpamScores() const
@@ -22,7 +30,15 @@ QVariantList MessageContext::localSpamScores() const
     if (!m_client || !m_hasMessage || m_localSpamAccount.isEmpty()) return rows;
     const auto c = LocalSpam::config(m_localSpamAccount);
     if (!c.enabled) return rows;
-    const auto stored = m_client->m_store.localSpamResults(m_localSpamAccount, m_localSpamFingerprint);
+    auto fingerprint = m_localSpamFingerprint;
+    if (fingerprint.isEmpty() && !m_localSpamCacheIdentity.isEmpty()) {
+        // A full refetch may have completed since this legacy stub was opened.
+        // Only accept it if the stub AND the detached payloads still match.
+        fingerprint = m_client->m_store.cachedSpamWireFingerprint(
+            m_localSpamAccount, m_folder, m_uid, m_localSpamCacheIdentity);
+    }
+    const auto stored = m_client->m_store.localSpamResults(m_localSpamAccount, fingerprint);
+    QVariantMap reputation;
     for (const QString &engine : c.engines) {
         auto item = stored.value(engine).toMap();
         // Independent displays: an untrained second engine must not hide a
@@ -31,7 +47,7 @@ QVariantList MessageContext::localSpamScores() const
         single.engines = QStringList{engine};
         LocalSpam::Result projection;
         const bool projected = item.contains("score") && LocalSpam::recalculate(
-            m_localSpamAccount, single, m_localSpamFingerprint, stored, projection);
+            m_localSpamAccount, single, fingerprint, stored, projection);
         if (projected) {
             const auto current = projection.results.value(engine).toMap();
             if (item.value("threshold") != current.value("threshold")
@@ -41,8 +57,9 @@ QVariantList MessageContext::localSpamScores() const
         item.insert("name", LocalSpam::engineName(engine));
         if (!item.contains("verdict")) {
             item.insert("verdict", installed ? "unscanned" : "error");
-            item.insert("detail", installed ? tr("Not scanned yet. Use Find spam on this message.")
-                                            : tr("Filter is not installed"));
+            item.insert("detail", !installed ? tr("Filter is not installed")
+                : fingerprint.isEmpty() ? tr("Original full-message fingerprint unavailable. Use Find spam to fetch and scan the original message.")
+                : tr("Not scanned yet. Use Find spam on this message."));
             item.insert("threshold", LocalSpam::threshold(c, engine));
         } else {
             if (!installed) item["detail"] = item.value("detail").toString() + "\n" + tr("Filter is no longer installed");
@@ -53,7 +70,10 @@ QVariantList MessageContext::localSpamScores() const
         }
         item.insert("precision", engine == "bogofilter" ? 4 : 2);
         rows.append(item);
+        if (engine == "spamassassin")
+            reputation = LocalSpamDisplay::txrepRow(item, c.txrep, c.txrepFactor);
     }
+    if (!reputation.isEmpty()) rows.append(reputation);
     return rows;
 }
 
@@ -225,6 +245,7 @@ void MessageContext::clear()
     m_raw.clear();
     m_localSpamAccount.clear();
     m_localSpamFingerprint.clear();
+    m_localSpamCacheIdentity.clear();
     m_uid = -1;
     m_folder.clear();
     m_senderAddress.clear();

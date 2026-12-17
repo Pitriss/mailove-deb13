@@ -25,6 +25,10 @@ Item {
     // button only ever discarded account edits while silently keeping the
     // rest. Escape (and the tab's close button) dismisses without saving.
     function close() {
+        if (spamSettingsLoader.item && spamSettingsLoader.item.dirty) {
+            discardSpamSettings.open()
+            return
+        }
         // Leaving is a commit for the autosaved half of the form: a field left
         // focused when the tab is dismissed has still been filled in.
         savePrefs()
@@ -892,7 +896,10 @@ Item {
                 icon.name: resolvedThemeIcon.name
                 icon.source: resolvedThemeIcon.source
                 highlighted: sheet.page === 9
-                onClicked: sheet.page = 9
+                onClicked: {
+                    spamSettingsLoader.active = true
+                    sheet.page = 9
+                }
             }
             QQC2.ItemDelegate {
                 Layout.fillWidth: true
@@ -2985,10 +2992,12 @@ Item {
 
         // --- Page 9: Spam filtering ---
         Loader {
+            id: spamSettingsLoader
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.preferredWidth: 0
-            active: sheet.page === 9
+            // Retain the unsaved draft when visiting other settings pages.
+            active: false
             sourceComponent: LocalSpamPage {}
         }
 
@@ -3091,6 +3100,48 @@ Item {
             onAccepted: KeePassXC.forgetLocal()
         }
 
+        QQC2.Dialog {
+            id: discardSpamSettings
+            title: "Discard unsaved spam settings?"
+            modal: true
+            anchors.centerIn: QQC2.Overlay.overlay
+            width: Math.min(sheet.width, Kirigami.Units.gridUnit * 26)
+            standardButtons: QQC2.Dialog.Ok | QQC2.Dialog.Cancel
+            contentItem: QQC2.Label {
+                text: "Spam filtering changes require Save settings. Closing now discards the unsaved changes."
+                wrapMode: Text.Wrap
+            }
+            onAccepted: {
+                sheet.savePrefs()
+                sheet.closeRequested()
+            }
+        }
+
+        // Spam filtering is explicitly saved, unlike the live preference
+        // pages. Keep these controls visible regardless of scroll position.
+        RowLayout {
+            Layout.fillWidth: true
+            visible: sheet.page === 9 && !!spamSettingsLoader.item
+            QQC2.Label {
+                Layout.fillWidth: true
+                Layout.leftMargin: Kirigami.Units.largeSpacing
+                text: spamSettingsLoader.item ? spamSettingsLoader.item.saveMessage : ""
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+            }
+            QQC2.Button {
+                text: "Reload"
+                enabled: !!spamSettingsLoader.item
+                onClicked: spamSettingsLoader.item.reload()
+            }
+            QQC2.Button {
+                text: "Save settings"
+                highlighted: true
+                enabled: !!spamSettingsLoader.item && spamSettingsLoader.item.canSave
+                onClicked: spamSettingsLoader.item.save()
+            }
+        }
+
         // Footer: the Save button (and its "what's missing" hint) on the
         // Accounts page; on the pages that apply as you change them, the same
         // slot says so and flashes "Saved" when one of them lands. About has
@@ -3100,7 +3151,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             spacing: 0
-            visible: sheet.page !== 4 && sheet.page !== 5 && sheet.page !== 7 && sheet.page !== 8
+            visible: sheet.page !== 4 && sheet.page !== 5 && sheet.page !== 7 && sheet.page !== 8 && sheet.page !== 9
 
             // What the form still needs. The other two things the footer used
             // to say live in the button now — a small grey line beside a Save

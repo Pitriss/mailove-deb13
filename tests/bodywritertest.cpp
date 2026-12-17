@@ -30,6 +30,7 @@
 #include "../src/maintenancescheduler.h"
 #include "../src/attachmentstore.h"
 #include "../src/mailstore.h"
+#include "../src/localspamfingerprint.h"
 
 #include <QCoreApplication>
 #include <QDeadlineTimer>
@@ -269,6 +270,53 @@ int main(int argc, char **argv)
           QStringLiteral("…with its payload lifted into the file store"));
     check(store.cachedBody(folder, 9).size() < withPayload.size(),
           QStringLiteral("…leaving a stub smaller than what was handed over"));
+
+    // The full MIME hash must survive attachment externalisation; the stub
+    // (even with payloads decoded back into its MIME tree) is not that hash.
+    const auto stub = store.cachedBody(folder, 9);
+    const auto parts = store.partsFor(folder, 9);
+    const auto identity = MailStore::spamCacheIdentity(stub, parts);
+    const auto original = LocalSpamFingerprint::complete(withPayload);
+    check(!identity.isEmpty() && !original.isEmpty()
+          && LocalSpamFingerprint::of(stub) != original
+          && store.cachedSpamWireFingerprint(account, folder, 9, identity) == original,
+          QStringLiteral("detached cache recovers the original complete-MIME fingerprint"));
+    check(store.cachedSpamWireFingerprint(account, folder, 9,
+              MailStore::spamCacheIdentity(stub + "different", parts)).isEmpty(),
+          QStringLiteral("changed stub cannot inherit another message's fingerprint"));
+    auto differentParts = parts;
+    if (!differentParts.isEmpty()) differentParts[0].hash += QStringLiteral("changed");
+    check(!differentParts.isEmpty() && store.cachedSpamWireFingerprint(account, folder, 9,
+              MailStore::spamCacheIdentity(stub, differentParts)).isEmpty(),
+          QStringLiteral("changed attachment cannot inherit another message's fingerprint"));
+    check(store.cachedSpamWireFingerprint(QStringLiteral("other@example.net"), folder, 9, identity).isEmpty()
+          && store.cachedSpamWireFingerprint(account, folder, 8, identity).isEmpty(),
+          QStringLiteral("wire fingerprint lookup is scoped to account and message"));
+    check(store.storeLocalSpamResults(account, original,
+              {{"spamassassin", QVariantMap{{"score",12.5},{"verdict","spam"}}},
+               {"bogofilter", QVariantMap{{"score",0.52},{"verdict","unsure"}}}})
+          && store.localSpamResults(account, store.cachedSpamWireFingerprint(account, folder, 9, identity))
+              .value("spamassassin").toMap().value("score").toDouble() == 12.5,
+          QStringLiteral("viewer lookup finds real saved score using original fingerprint"));
+    // Simulate an upgraded cache containing the same stub but no wire identity.
+    {
+        QSqlQuery q(QSqlDatabase::database(QStringLiteral("mailstore"), false));
+        q.prepare(QStringLiteral("UPDATE bodies SET spam_wire_fingerprint=NULL, spam_cache_identity=NULL WHERE folder=? AND uid=?"));
+        q.addBindValue(scoped); q.addBindValue(9);
+        check(q.exec() && store.cachedSpamWireFingerprint(account, folder, 9, identity).isEmpty(),
+              QStringLiteral("legacy detached stub never invents a wire fingerprint"));
+    }
+    bool identityChanged = false;
+    QObject::connect(&jobs, &MaintenanceScheduler::spamCacheIdentityChanged, &app,
+        [&](const QString &scope, qint64 uid) {
+            if (scope == scoped && uid == 9) identityChanged = true;
+        });
+    queue(9, withPayload);
+    check(waitFor([&] { return identityChanged && store.cachedSpamWireFingerprint(account, folder, 9, identity) == original; }),
+          QStringLiteral("refetch restores legacy stub identity and notifies the viewer"));
+    check(store.localSpamResults(account, store.cachedSpamWireFingerprint(account, folder, 9, identity))
+              .value("bogofilter").toMap().value("score").toDouble() == 0.52,
+          QStringLiteral("existing score rows become visible without any score migration"));
 
     // And the other side of the same rule: a payload below the threshold is
     // deliberately left inline, because a file of its own would cost more than

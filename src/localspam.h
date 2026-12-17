@@ -4,9 +4,12 @@
 #include <QObject>
 #include <QByteArray>
 #include <QQueue>
+#include <QList>
 #include <QStringList>
 #include <QVariantMap>
 #include <functional>
+
+#include "localspamfingerprint.h"
 
 // A protocol-independent local classifier. Never sends mail, never invokes a
 // shell, and never modifies a message. The account key is the same storage
@@ -29,6 +32,11 @@ public:
         bool autoMove = true;
         bool learn = true;
         int retention = 0;
+        bool compiledRules = true; // optional local Rule2XSBody, never a daemon
+        int batchSize = 50;        // 1 disables folder batching
+        int batchMiB = 32;         // complete MIME bytes, before queue accounting
+        bool txrep = false;       // opt-in native local reputation, SQLite only
+        int txrepFactor = 25;     // percentage, 0 records observations without weighting
         bool operator==(const Config &) const = default;
         QVariantMap toMap() const;
         static Config fromMap(const QVariantMap &map);
@@ -42,6 +50,10 @@ public:
         QString rawVerdict; // before an explicit user decision overrides it
         QString modelGeneration;
         qint64 modelRevision = -1; // revision of the local learning ledger; not a full ruleset identity
+        int batchSize = 1; // diagnostic, not part of the score
+        int xsCalls = -1; // -1 when the native execution path was not instrumented
+        int txrepFactor = -1; // absent for scores without reputation
+        QVariant txrepDelta; // actual score adjustment (not an independent verdict)
     };
     using Done = std::function<void(const Result &)>;
     explicit LocalSpam(QObject *parent = nullptr);
@@ -81,9 +93,24 @@ public:
     static bool debugLog(const QString &account, const QString &event, QVariantMap fields = {});
     static QVariantMap debugContext(const QString &folder, qint64 uid, const QString &source);
     // Limits are intentionally independent of the message-cache body limit.
-    static constexpr qsizetype maxMessage = 10 * 1024 * 1024;
+    static constexpr qsizetype maxMessage = LocalSpamFingerprint::maxMessage;
     void submit(const QString &account, const Config &config, Action action,
-                QByteArray raw, Done done, QVariantMap diagnostics = {});
+                QByteArray raw, Done done, QVariantMap diagnostics = {},
+                const std::function<bool()> &valid = {});
+    struct ScanRequest {
+        QByteArray raw;
+        Done done;
+        QVariantMap diagnostics;
+        std::function<bool()> valid; // cancellation/session guard; checked before execution
+    };
+    static constexpr qsizetype maxQueueBytes = 64 * 1024 * 1024;
+    static constexpr int maxQueueJobs = 128;
+    bool canQueueScans(qsizetype count, qsizetype bytes, qsizetype engines) const {
+        return !m_stopping && engines > 0 && count <= (maxQueueJobs - m_jobs.size()) / engines
+            && bytes <= (maxQueueBytes - m_bytes) / engines;
+    }
+    // Queue one bounded, same-account group without crossing a learning job.
+    void submitBatch(const QString &account, const Config &config, QList<ScanRequest> requests);
 private:
     struct Job {
         QString account;
@@ -92,13 +119,21 @@ private:
         Action action;
         QByteArray raw;
         Done done;
+        quint64 group = 0;
+        std::function<bool()> valid;
     };
     QQueue<Job> m_jobs;
     qsizetype m_bytes = 0;
     bool m_running = false;
     bool m_stopping = false;
+    quint64 m_groupSerial = 0;
+    void submitRequest(const QString &account, const Config &config, Action action,
+                       QByteArray raw, Done done, QVariantMap diagnostics,
+                       quint64 group, const std::function<bool()> &valid);
     void submitOne(const QString &account, const Config &config, const QString &engine,
-                   Action action, QByteArray raw, Done done);
+                   Action action, QByteArray raw, Done done, quint64 group,
+                   const std::function<bool()> &valid);
+    bool startSaBatch();
     void next();
     void finish(Job job, const Result &result);
 };

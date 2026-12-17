@@ -23,7 +23,7 @@ bool currentSource(const QString &account, const QString &engine, const QString 
 bool lookup(const QString &account, const QString &engine, const QByteArray &fingerprint, int &state);
 bool hasEntries(const QString &account, const QString &engine, bool &any);
 bool beginLearning(const QString &account, const QString &engine, const Source &source,
-                   const QByteArray &fingerprint, int previous, int requested);
+                   const QByteArray &fingerprint, int previous, int requested, bool allowSame = false);
 bool finishLearning(const QString &account, const QString &engine, const Source &source,
                     const QByteArray &fingerprint, int requested);
 QVariantMap statistics(const QString &account, const QString &engine, const QString &dir);

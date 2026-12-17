@@ -32,6 +32,25 @@ application work.
 
 ## Unreleased
 
+- Batch manual local spam scans of complete cached MIME messages with native
+  SQLite SpamAssassin, using one short-lived process per bounded group (default
+  50 messages and 32 MiB). Keep account/model isolation and existing queue
+  bounds. Use available compiled Rule2XSBody rules by default, with a per-account
+  switch and actual XS execution counters. Validate individually identified
+  result records and retry missing or invalid results on the single-message
+  path. Cancel obsolete batches; keep learning serialized. Uncached mail,
+  legacy models and other engines retain the individual path. Temporary MIME
+  files reside in private directories, normally removed when the batch ends.
+- Record immutable pre-learning filter predictions and the original combined
+  decision in account-scoped SQLite feedback tables. Include only explicitly
+  confirmed messages in accuracy statistics, distinguish bulk folder labels,
+  exclude known prior training and manual overrides, and preserve the original
+  prediction when a label is corrected. Show all-time accuracy, spam recall,
+  false-positive and missed-spam rates, uncertainty, errors and sample counts
+  in local spam settings. This measures the confirmed sample, not the entire
+  inbox. No retroactive inference from folder membership, raw message copies,
+  or telemetry. Detailed time series and policy comparisons remain future work.
+
 - Accelerate SpamAssassin's native SQL restore by using memory journaling and
   disabling synchronous flushes on the disposable SQLite candidate only.
   Apply the settings to each restore connection and verify they took effect.
@@ -567,3 +586,87 @@ pending entry. Record test results only when verified.
 Keep the original upstream baseline fixed unless the project explicitly
 adopts another upstream revision. Preserve upstream attribution and history.
 Do not treat this file as an upstream merge or synchronization requirement.
+
+### Local spam stage 6a: experimental native SQLite TxRep
+
+Opt-in per account (default off, factor 25%). Individual and manual folder
+batch scans use native SpamAssassin TxRep with a private `txrep.sqlite` in the
+account's `spamassassin/native-sqlite` model directory. No global reputation,
+auto-learning, outbound welcomelist or dilution. No daemon. A complete-MIME
+SHA-256 key replaces the upstream Message-ID/date tracking key; a separate
+seen table and a process-scoped SQLite transaction reject repeated writes
+and roll back failed batches. Keep `txrep.sqlite` and its activation marker
+with the native model backup. Missing/invalid activated data fails closed.
+Reputation scores are historical, never eligible for cached-score projection.
+The actual adjustment and factor are stored in the mail cache and immutable
+pre-training feedback snapshots. The settings show separate confirmed
+TxRep-on and TxRep-off cohorts, not causal A/B accuracy.
+
+Manual spam/ham training continues to update Bayes and its existing durable
+ledger only. Upstream TxRep's manual relearning needs separate validation and
+exact evidence reversal; this stage intentionally leaves native reputation
+learning disabled. `tests/probe_txrep_native_learning.py` exercises native
+scan, training, duplicate training and spam-to-ham correction in independent
+synthetic SQLite model copies. It is a diagnostic probe, not production code.
+
+### Local spam stage 6b: reversible manual reputation evidence
+
+The native 4.0.1 learning probe demonstrated that repeating a SPAM label
+changes totals despite no new Bayes tokens, and correcting SPAM to HAM does
+not match direct HAM learning. Keep the upstream scan algorithm and disable
+its mutation-based learning/forgetting hooks in Mailove. The private
+`txrep.sqlite` gains a versioned label table and immutable identity keys.
+Native learner metadata extraction is reused for first-time identity discovery
+with a fixed positive discovery score regardless of the confirmed class;
+its reputation writes and Message-ID lookups are intercepted. The signed
+manual evidence is computed from the current label (+20 SPAM, -20 HAM) per
+fingerprint/identity lookup, not incrementally accumulated. Signed identity
+matches are deduplicated by fingerprint. An identity with no usable sender
+metadata can have a label but no contribution. Do not copy native observations
+or existing Bayes labels into this ledger automatically.
+
+The native SQL checker reads the overlay but writes only its original native
+observation count and total. Already scanned messages retain the upstream
+historical Message-ID adjustment semantics (Mailove SHA-256 key); correcting
+a label affects future sender lookups, not past native observations or
+immutable accuracy samples. With scoring switched off, existing manual labels
+still follow explicit Bayes label corrections, but new labels are not created.
+Explicitly training an already Bayes-trained message with TxRep on may add its
+missing manual evidence. Bayes and reputation commits remain separate native
+transactions protected by the existing durable uncertain-state learning
+journal; failures cannot be reported as completed learning. A restored
+reputation label inconsistent with the Bayes ledger blocks learning rather
+than inventing a correction. The v6a reputation database upgrades in place
+without rewriting its native observations or the old scan identities.
+
+
+### Local spam stage 7a: resumable manual scan queue
+
+The existing mailove.db gains `spam_scan_jobs` and `spam_scan_items`. Manual
+selection, folder, unread-only and cached-score recalculation jobs persist a
+snapshot of local UID / remote ID, account, source folder, original settings
+and IMAP validity. One retained job per account; a finished job can be replaced,
+while unfinished/failed/invalidated jobs must be resumed or explicitly discarded.
+No raw mail, filter model, scores or learning evidence is duplicated. A pause
+finishes the current bounded window, then stops submitting new work. Process
+exit, account switch or session loss leaves unfinished items pending. Resumption
+is explicit in Settings > Spam filtering or from the source-folder menu; a real
+server scan must first verify the folder in the current connection (including
+matching IMAP UIDVALIDITY). A missing or changed original token is not guessed.
+Changed settings or protocol block resumption. Cached projections do not move
+or download messages. Failed items require explicit retry; no automatic loop.
+The saved progress counters are cumulative; detailed scan reports describe the
+current run only. Existing MIME/engine limits remain unchanged. Models can be
+trained between runs; a queue is not an immutable snapshot of classifier models.
+
+Cache deletion/re-keying invalidates the corresponding pending/failed item via
+SQLite triggers; folder reset/rename/removal invalidates the queue. A scan's
+provisional hide, MOVE journal entry and item completion share one transaction.
+Discard never reverses completed verdicts, learning or journalled moves. A crash
+before a non-move checkpoint may cause a safe rescan of that unfinished item;
+TxRep's existing SHA-256 deduplication remains in force. Durability uses the
+mail store's existing WAL/NORMAL policy. No changes to journal replay semantics,
+no new daemon. The initial snapshot still enumerates synchronized headers on
+the GUI thread (not MIME contents). Arrival-triggered scans and training keep
+their previous paths; multiple queued jobs per account, priorities and finer
+resource scheduling are reserved for later stages.

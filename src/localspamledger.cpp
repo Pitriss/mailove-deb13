@@ -173,9 +173,9 @@ bool LocalSpamLedger::hasEntries(const QString &account, const QString &engine, 
 }
 
 bool LocalSpamLedger::beginLearning(const QString &account, const QString &engine, const Source &source,
-                                    const QByteArray &fingerprint, int previous, int requested)
+                                    const QByteArray &fingerprint, int previous, int requested, bool allowSame)
 {
-    if (previous < 0 || previous > 2 || (requested != 1 && requested != 2) || requested == previous) return false;
+    if (previous < 0 || previous > 2 || (requested != 1 && requested != 2) || (requested == previous && !allowSame)) return false;
     auto db = connection();
     return durable(db, [&] {
         Source current;

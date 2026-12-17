@@ -318,6 +318,7 @@ public:
     Q_INVOKABLE QVariantMap localSpamAvailability() const;
     Q_INVOKABLE bool saveLocalSpamSettings(int index, const QVariantMap &values);
     Q_INVOKABLE QVariantMap localSpamStatistics(int index) const;
+    Q_INVOKABLE QVariantMap localSpamAccuracy(int index) const;
     Q_INVOKABLE void trainLocalSpamFolder(int index, const QString &folder, bool spam);
     Q_INVOKABLE bool canFindLocalSpam() const;
     Q_INVOKABLE void findLocalSpam(const QVariantList &rows, bool cachedOnly = false);
@@ -325,6 +326,10 @@ public:
     Q_INVOKABLE bool localSpamFolderScanning(const QString &account, const QString &folder) const;
     Q_INVOKABLE void findLocalSpamInFolder(const QString &account, const QString &folder, bool unreadOnly, bool cachedOnly = false);
     Q_INVOKABLE void cancelLocalSpamFolderScan(const QString &account, const QString &folder);
+    Q_INVOKABLE void resumeLocalSpamQueue(int index, bool retryFailed = false);
+    Q_INVOKABLE void pauseLocalSpamQueue(int index);
+    Q_INVOKABLE void discardLocalSpamQueue(int index, const QString &job);
+
     // Stable preference key, not the account's reorderable list index.
     // An imported local archive does not receive incoming mail.
     Q_INVOKABLE QString notificationAccountKey(int index) const;
@@ -734,6 +739,7 @@ Q_SIGNALS:
     void connectedChanged();
     void spamRetentionDaysChanged();
     void localSpamChanged();
+    void localSpamCacheIdentityChanged(const QString &scopedFolder, qint64 uid);
     void spamSkipTrashChanged();
     void busyChanged();
     void statusTextChanged();
@@ -1295,7 +1301,8 @@ private:
                              std::function<void()> signCancelled = {});
 
     /// Presents \a message in the reading pane's context.
-    void presentMessage(const std::shared_ptr<KMime::Message> &message);
+    void presentMessage(const std::shared_ptr<KMime::Message> &message,
+                        const QByteArray &cachedSpamFingerprint = {}, const QByteArray &cacheIdentity = {});
     /// A standalone copy of the reading context for a detached window. Shares
     /// the parsed KMime message; gets its own scheme-handler slot so the
     /// window keeps rendering after the reading pane moves on.
@@ -1391,6 +1398,7 @@ private:
                             bool interactive, RawSpamReady done);
     struct LocalSpamEngineStats {
         qsizetype spam = 0, ham = 0, unsure = 0, errors = 0, noScore = 0;
+        qsizetype batchMessages = 0, xsKnown = 0, xsActive = 0;
         bool hasScore = false;
         double minimum = 0, maximum = 0;
         QString firstProblem;
@@ -1409,10 +1417,17 @@ private:
     QString localSpamScanReport(const LocalSpamScanStats &stats, const LocalSpam::Config &config) const;
     void finishLocalSpamScan(const QString &account, const QString &title,
                              const LocalSpamScanStats &stats, const LocalSpam::Config &config);
+    QVariantMap localSpamQueueStatus(const QString &account) const;
+    void startLocalSpamQueue(const QString &account, const QString &folder,
+                             const QList<MessageListModel::Header> &rows,
+                             bool selected, bool unreadOnly, bool cachedOnly);
+    void runLocalSpamQueue(const QString &account, const QVariantMap &queue, bool resumed = false);
+    void invalidateLocalSpamQueueFor(const QString &account, const QString &folder);
     void scanLocalSpam(MailBackend *backend, const QString &account, const QString &folder,
                        const QList<MessageListModel::Header> &rows,
                        const std::function<bool()> &valid, const std::function<void()> &done,
-                       bool manual = false, std::shared_ptr<LocalSpamScanStats> stats = {});
+                       bool manual = false, std::shared_ptr<LocalSpamScanStats> stats = {},
+                       const QString &job = {});
     void manualLocalSpam(const QVariantList &rows, LocalSpam::Action action, const QString &target);
     void localSpamStatus(const QString &account, const QString &status);
     LocalSpam m_localSpam{this};
@@ -1422,6 +1437,11 @@ private:
     QSet<QString> m_localSpamTraining;
     QHash<QString, QString> m_localSpamFolderScans;
     QSet<QString> m_localSpamCancelledScans;
+    QSet<QString> m_localSpamPauseRequested;
+    // A resumed queue may have outlived the previous IMAP UIDVALIDITY. Require
+    // a live folder open in this session before accepting any new verdict.
+    QHash<QString, QString> m_localSpamVerifiedFolders;
+
     quint64 m_localSpamSerial = 0;
     quint64 m_localSpamSession = 0;
     /// The scoring context for one message, built from the store and the

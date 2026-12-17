@@ -13,7 +13,9 @@ QQC2.ScrollView {
     clip: true
     contentWidth: availableWidth
     property var info: ({})
+    readonly property var scanQueue: info.scanQueue || ({})
     property var stats: ({})
+    property var accuracy: ({})
     property var installed: ({})
     property var selectedEngines: []
     property var sensitivities: ({})
@@ -34,19 +36,56 @@ QQC2.ScrollView {
     property var folders: []
     property bool loading: false
     property bool dirty: false
+    property string loadedAccountKey: ""
+    property string saveNotice: ""
+    readonly property bool canSave: usable && !loading && dirty && info.training !== true
+        && (!enabledBox.checked || (folder.currentIndex >= 0 && selectedEngines.length > 0))
+    readonly property string saveMessage: saveNotice || (dirty
+        ? (info.training === true ? "Unsaved changes. Wait for training to finish."
+            : canSave ? "Unsaved spam settings" : "Unsaved changes. Select an existing spam folder and at least one filter.")
+        : (usable ? "Saved settings | TxRep " + (info.txrep === true ? "ON (" + info.txrepFactor + "%)" : "OFF") : ""))
+    function selectedAccountKey() {
+        return account.currentIndex >= 0 ? Mail.notificationAccountKey(account.currentIndex) : ""
+    }
+    function handleAccountsChanged() {
+        // The account list can be replaced or reordered. Keep the edit attached
+        // to the same stored account, not to whichever account now has its index.
+        if (loadedAccountKey !== "") {
+            for (let i = 0; i < Mail.accountNames.length; ++i) {
+                if (Mail.notificationAccountKey(i) !== loadedAccountKey) continue
+                account.currentIndex = i
+                if (dirty) refreshStatus()
+                else reload()
+                return
+            }
+        }
+        const lostDraft = dirty
+        account.currentIndex = Mail.currentAccount
+        reload()
+        if (lostDraft) saveNotice = "The selected account no longer exists; its unsaved settings were discarded."
+    }
     property bool usable: info.usable === true && !Demo.on
     property var engines: [
         {label: "SpamAssassin + Bayes", value: "spamassassin"},
         {label: "Bogofilter", value: "bogofilter"}
     ]
     function refreshStatus() {
+        if (selectedAccountKey() !== loadedAccountKey) return
         info = Mail.localSpamSettings(account.currentIndex)
         stats = Mail.localSpamStatistics(account.currentIndex)
         installed = Mail.localSpamAvailability()
     }
     function reload() {
         loading = true
+        loadedAccountKey = selectedAccountKey()
+        saveNotice = ""
         refreshStatus()
+        accuracy = Mail.localSpamAccuracy(account.currentIndex)
+        compiledRules.checked = info.compiledRules !== false
+        batchSize.value = info.batchSize || 50
+        batchMiB.value = info.batchMiB || 32
+        txrepEnabled.checked = info.txrep === true
+        txrepFactor.value = info.txrepFactor === undefined ? 25 : info.txrepFactor
         folders = Mail.localSpamFolders(account.currentIndex)
         enabledBox.checked = info.enabled === true
         selectedEngines = Array.from(info.engines || [])
@@ -62,17 +101,44 @@ QQC2.ScrollView {
         dirty = false
         loading = false
     }
-    function changed() { if (!loading) dirty = true }
+    function changed() {
+        if (!loading) {
+            dirty = true
+            saveNotice = ""
+        }
+    }
     function save() {
+        if (!canSave) return false
+        if (loadedAccountKey === "" || selectedAccountKey() !== loadedAccountKey) {
+            saveNotice = "Account selection changed. Settings not saved; select the original account again."
+            return false
+        }
+        const requestedTxrep = txrepEnabled.checked
+        const requestedFactor = txrepFactor.value
         if (Mail.saveLocalSpamSettings(account.currentIndex, {
             enabled: enabledBox.checked, engines: selectedEngines,
             intensities: sensitivities, combination: combination.currentValue,
             quorum: quorumCount.value,
             folder: folder.currentIndex >= 0 ? folder.currentText : "",
             autoMove: autoMove.checked,
-            learn: learn.checked, retention: retention.checked ? days.value : 0
-        })) reload()
-        else refreshStatus()
+            learn: learn.checked, retention: retention.checked ? days.value : 0,
+            compiledRules: compiledRules.checked, batchSize: batchSize.value, batchMiB: batchMiB.value,
+            txrep: requestedTxrep, txrepFactor: requestedFactor
+        })) {
+            // Do not clear the edit unless the backend returns the requested
+            // persistent values. A successful-looking checkbox is not enough.
+            refreshStatus()
+            if (info.txrep !== requestedTxrep || Number(info.txrepFactor) !== requestedFactor) {
+                saveNotice = "Settings not verified: TxRep readback differs. Your changes are still unsaved."
+                return false
+            }
+            reload()
+            saveNotice = "Settings saved | TxRep " + (info.txrep ? "ON (" + info.txrepFactor + "%)" : "OFF")
+            return true
+        }
+        refreshStatus()
+        saveNotice = "Settings not saved: " + (info.status || "account unavailable or configuration rejected")
+        return false
     }
     Component.onCompleted: {
         account.currentIndex = Mail.currentAccount
@@ -81,7 +147,10 @@ QQC2.ScrollView {
     Connections {
         target: Mail
         function onLocalSpamChanged() { page.refreshStatus() }
-        function onAccountsChanged() { page.reload() }
+        function onConnectedChanged() { page.refreshStatus() }
+        function onAccountChanged() { page.refreshStatus() }
+        function onReclaimingChanged() { page.refreshStatus() }
+        function onAccountsChanged() { Qt.callLater(page.handleAccountsChanged) }
         function onCachedFoldersChanged() {
             // Do not discard unsaved choices during a background poll.
             if (!page.dirty) {
@@ -103,13 +172,101 @@ QQC2.ScrollView {
             id: account
             Layout.fillWidth: true
             model: Demo.on ? [] : Mail.accountNames
+            enabled: !page.dirty
             onActivated: page.reload()
+            QQC2.ToolTip.visible: hovered && page.dirty
+            QQC2.ToolTip.text: "Save settings or Reload before selecting another account."
         }
         QQC2.Label {
             visible: !page.usable
             Layout.fillWidth: true
             text: "Select a server mail account. Local archives and demo mode are not filtered."
             wrapMode: Text.Wrap
+        }
+        // A saved scan remains visible even if the application exited mid-batch.
+        QQC2.GroupBox {
+            title: "Saved spam scan"
+            Layout.fillWidth: true
+            visible: page.usable && !!page.scanQueue.jobId
+            ColumnLayout {
+                anchors.fill: parent
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    text: (page.scanQueue.folder || "") + " | "
+                        + (page.scanQueue.cachedOnly ? "Stored-score recalculation"
+                            : page.scanQueue.selected ? "Selected messages"
+                            : page.scanQueue.unreadOnly ? "Unread messages" : "Whole folder")
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    text: page.scanQueue.running ? (page.scanQueue.pausing ? "Pausing after current batch" : "Running")
+                        : page.scanQueue.invalidated ? "Invalidated — cannot resume"
+                        : (page.scanQueue.pending || 0) > 0 ? "Paused — progress retained"
+                        : (page.scanQueue.failed || 0) > 0 ? "Finished with failures — retry available" : "Finished"
+                    font.bold: true
+                }
+                QQC2.ProgressBar {
+                    Layout.fillWidth: true
+                    from: 0
+                    to: Math.max(1, page.scanQueue.total || 0)
+                    value: page.scanQueue.processed || 0
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    text: (page.scanQueue.processed || 0) + "/" + (page.scanQueue.total || 0) + " processed"
+                        + " | pending " + (page.scanQueue.pending || 0) + " | failed " + (page.scanQueue.failed || 0)
+                        + " | skipped " + (page.scanQueue.skipped || 0)
+                    wrapMode: Text.Wrap
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    text: "Spam " + (page.scanQueue.spam || 0) + " | ham " + (page.scanQueue.ham || 0)
+                        + " | unsure " + (page.scanQueue.unsure || 0) + " | moves queued " + (page.scanQueue.moves || 0)
+                    wrapMode: Text.Wrap
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    visible: !page.scanQueue.running && !!page.scanQueue.blocked
+                    text: page.scanQueue.blocked || ""
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing
+                    QQC2.Button {
+                        text: "Pause"
+                        enabled: !!page.scanQueue.running && !page.scanQueue.pausing
+                        onClicked: Mail.pauseLocalSpamQueue(account.currentIndex)
+                    }
+                    QQC2.Button {
+                        text: "Resume"
+                        enabled: !page.dirty && page.scanQueue.canResume === true && (page.scanQueue.pending || 0) > 0
+                        onClicked: Mail.resumeLocalSpamQueue(account.currentIndex, false)
+                    }
+                    QQC2.Button {
+                        text: "Retry failures"
+                        enabled: !page.dirty && page.scanQueue.canResume === true && (page.scanQueue.failed || 0) > 0
+                        onClicked: Mail.resumeLocalSpamQueue(account.currentIndex, true)
+                    }
+                    QQC2.Button {
+                        text: "Discard queue"
+                        enabled: !page.scanQueue.running && !!page.scanQueue.jobId
+                        onClicked: {
+                            discardScan.chosenAccount = account.currentIndex
+                            discardScan.jobId = page.scanQueue.jobId
+                            discardScan.open()
+                        }
+                    }
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    text: "Pending items survive restart. Resume requires the original saved settings; for a server scan, connect and open its source folder first. Saved scores, learning and journalled moves are never discarded with the scan queue. Only one unfinished manual scan per account."
+                    wrapMode: Text.Wrap
+                }
+            }
         }
         ColumnLayout {
             Layout.fillWidth: true
@@ -181,6 +338,55 @@ QQC2.ScrollView {
                 onClicked: {
                     page.selectedEngines = page.selectedEngines.filter(id => page.installed[id] === true)
                     page.changed()
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: page.selectedEngines.indexOf("spamassassin") >= 0
+                enabled: enabledBox.checked
+                QQC2.Label { text: "SpamAssassin performance"; font.bold: true }
+                QQC2.CheckBox {
+                    id: compiledRules
+                    text: "Use available compiled XS rules"
+                    checked: true
+                    onToggled: page.changed()
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    QQC2.Label { text: "Maximum messages per batch"; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                    QQC2.SpinBox { id: batchSize; from: 1; to: 64; value: 50; editable: true; onValueModified: page.changed() }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    QQC2.Label { text: "Maximum MIME data per batch (MiB)"; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                    QQC2.SpinBox { id: batchMiB; from: 10; to: 64; value: 32; editable: true; onValueModified: page.changed() }
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: "SQLite models can scan complete cached messages in one process during manual folder scans. A batch size of 1 disables batching. The shared queue also limits batch size; uncached mail and legacy models use the individual path. No persistent daemon is started."
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: page.selectedEngines.indexOf("spamassassin") >= 0
+                enabled: enabledBox.checked
+                QQC2.Label { text: "SpamAssassin local reputation (TxRep, experimental)"; font.bold: true; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                QQC2.CheckBox {
+                    id: txrepEnabled
+                    text: "Use local SQLite sender reputation"
+                    onToggled: page.changed()
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    enabled: txrepEnabled.checked
+                    QQC2.Label { text: "Reputation factor (%)"; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                    QQC2.SpinBox { id: txrepFactor; from: 0; to: 100; value: 25; editable: true; onValueModified: page.changed() }
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: "Requires a native SQLite SpamAssassin model. Reputation is account-local, with no global store or outbound welcomelist. Repeated scans do not add another observation of the same complete message. Manual training records one reversible reputation label per complete message (SPAM +20, HAM -20), separately from native observations. Repeating the same label does not increase reputation. Changing the label corrects its existing contribution even when reputation scoring is temporarily off; no new reputation labels are created while off. Reputation scores are historical and require a new scan, not cached-score recalculation. A factor of 0 collects observations without applying a score adjustment."
                 }
             }
             QQC2.Label { text: "Combine filter verdicts"; font.bold: true }
@@ -255,18 +461,6 @@ QQC2.ScrollView {
                 wrapMode: Text.Wrap
                 text: "Native automatic spam deletion is disabled while external filtering is enabled. Optional retention moves mail only to Trash, never permanently deletes it."
             }
-            RowLayout {
-                Layout.fillWidth: true
-                QQC2.Button {
-                    text: "Save settings"
-                    highlighted: true
-                    enabled: page.dirty && (!enabledBox.checked
-                        || (folder.currentIndex >= 0 && page.selectedEngines.length > 0))
-                    onClicked: page.save()
-                }
-                QQC2.Button { text: "Reload"; onClicked: page.reload() }
-                Item { Layout.fillWidth: true }
-            }
         }
         Kirigami.Separator { Layout.fillWidth: true }
         QQC2.Label { text: "Debug logging"; font.bold: true; Layout.fillWidth: true; visible: page.usable }
@@ -296,6 +490,74 @@ QQC2.ScrollView {
             selectByMouse: true
             QQC2.ToolTip.visible: hovered
             QQC2.ToolTip.text: "Select and copy the path. The previous log has the suffix .1."
+        }
+        Kirigami.Separator { Layout.fillWidth: true; visible: page.usable }
+        QQC2.Label { text: "Filter accuracy"; font.bold: true; Layout.fillWidth: true; visible: page.usable }
+        QQC2.Label {
+            Layout.fillWidth: true
+            visible: page.usable
+            wrapMode: Text.Wrap
+            text: "All-time evaluation on individually confirmed messages with a recorded prediction before known training. Unsure and errors count as not correct; unlabelled mail is not included. Bulk training labels are excluded until individually confirmed."
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: page.usable
+            QQC2.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: page.accuracy.available === false ? "Evaluation unavailable" :
+                      "Confirmed: " + (page.accuracy.confirmed || 0) + " | Folder-training only: " + (page.accuracy.folderTraining || 0)
+            }
+            QQC2.Button {
+                text: "Refresh statistics"
+                onClicked: page.accuracy = Mail.localSpamAccuracy(account.currentIndex)
+            }
+        }
+        Repeater {
+            model: page.engines.concat([{label: "Combined (original policies)", value: "@combined"}])
+            delegate: QQC2.Label {
+                required property var modelData
+                readonly property var row: (page.accuracy.engines || ({}))[modelData.value] || ({})
+                function pct(value) { return value === undefined || value === null ? "n/a" : Number(value).toFixed(1) + "%" }
+                Layout.fillWidth: true
+                visible: page.usable
+                wrapMode: Text.Wrap
+                text: modelData.label + (row.samples > 0
+                    ? ": " + pct(row.accuracy) + " correct (" + row.samples + " samples)"
+                    + " | Spam caught " + pct(row.recall) + " | False positives " + pct(row.falsePositiveRate)
+                    + " | Missed spam " + pct(row.missedSpamRate) + " | Unsure " + pct(row.unsureRate) + " | Errors " + pct(row.errorRate)
+                    : ": no independent confirmed predictions yet")
+            }
+        }
+        QQC2.Label {
+            text: "SpamAssassin with / without TxRep (confirmed samples)"
+            font.bold: true
+            visible: page.usable
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+        }
+        Repeater {
+            model: ["off", "on"]
+            delegate: QQC2.Label {
+                required property string modelData
+                readonly property var row: (page.accuracy.txrep || ({}))[modelData] || ({})
+                function pct(value) { return value === undefined || value === null ? "n/a" : Number(value).toFixed(1) + "%" }
+                Layout.fillWidth: true
+                visible: page.usable
+                wrapMode: Text.Wrap
+                text: "TxRep " + modelData.toUpperCase() + (row.samples > 0
+                    ? ": " + pct(row.accuracy) + " correct (" + row.samples + " samples) | Spam caught "
+                      + pct(row.recall) + " | False positives " + pct(row.falsePositiveRate)
+                      + (modelData === "on" ? " | Adjusted " + row.adjusted + "/" + row.samples
+                         + " | Mean score adjustment " + Number(row.meanDelta).toFixed(3) : "")
+                    : ": no independent confirmed predictions yet")
+            }
+        }
+        QQC2.Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            visible: page.usable
+            text: "These are different confirmed samples, not a paired A/B comparison. They do not prove that TxRep improved accuracy."
         }
         Kirigami.Separator { Layout.fillWidth: true; visible: page.usable }
         QQC2.Label { text: "Training"; font.bold: true; Layout.fillWidth: true }
@@ -370,6 +632,21 @@ QQC2.ScrollView {
             wrapMode: TextEdit.Wrap
             textFormat: TextEdit.PlainText
         }
+    }
+    QQC2.Dialog {
+        id: discardScan
+        property int chosenAccount: -1
+        property string jobId: ""
+        title: "Discard saved spam scan?"
+        anchors.centerIn: QQC2.Overlay.overlay
+        width: Math.min(page.width, Kirigami.Units.gridUnit * 24)
+        modal: true
+        standardButtons: QQC2.Dialog.Ok | QQC2.Dialog.Cancel
+        contentItem: QQC2.Label {
+            text: "Remove the saved scan and its pending items? Completed scores, learning and queued mail moves will remain."
+            wrapMode: Text.Wrap
+        }
+        onAccepted: Mail.discardLocalSpamQueue(chosenAccount, jobId)
     }
     QQC2.Dialog {
         id: confirmTraining

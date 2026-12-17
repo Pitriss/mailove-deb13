@@ -70,7 +70,7 @@ class MessageContext : public QObject
     /// Per-message opt-in for remote images/CSS/fonts (persisted per sender).
     Q_PROPERTY(bool remoteContentAllowed READ remoteContentAllowed
                    WRITE setRemoteContentAllowed NOTIFY remoteContentAllowedChanged)
-    /// Individual last-scan scores of the configured local spam engines.
+    /// Individual last-scan engine scores and the optional TxRep display component.
     Q_PROPERTY(QVariantList localSpamScores READ localSpamScores NOTIFY localSpamScoresChanged)
     /// DKIM verification we performed ourselves, as opposed to authInfo, which
     /// is only what the receiving server said. "" while still checking, then
@@ -285,6 +285,7 @@ private:
     QByteArray m_raw;    ///< complete RFC-822 source
     QString m_localSpamAccount;
     QByteArray m_localSpamFingerprint;
+    QByteArray m_localSpamCacheIdentity; ///< original cache stub + detached part hashes
     qint64 m_uid = -1;
     QString m_folder;    ///< mailbox this message was opened from
     QString m_sourceKey; ///< account + folder + uid; see sourceKey()

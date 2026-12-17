@@ -3,6 +3,7 @@
 
 #include "mailstore.h"
 #include "localspamschema.h"
+#include "localspamfingerprint.h"
 
 #include "advancedconfig.h"
 
@@ -12,6 +13,7 @@
 #include <QDateTime>
 #include <QHash>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QDir>
 #include <QLoggingCategory>
@@ -20,8 +22,10 @@
 #include <QRegularExpression>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QUuid>
 #include <QStandardPaths>
 
+#include <algorithm>
 #include <cstdio>
 #include <cmath>
 #include <QThread>
@@ -112,6 +116,19 @@ bool writeSpamResultRows(const QSqlDatabase &db, const QString &account,
         q.bindValue(8, item.value("raw_verdict")); q.bindValue(9, item.value("model_generation"));
         q.bindValue(10, item.value("model_revision")); q.bindValue(11, scannedAt);
         if (!q.exec()) return false;
+        if (!scannedAt.isNull() && item.contains("txrep_factor")) {
+            bool factorOk = false, deltaOk = false;
+            const int factor = item.value("txrep_factor").toInt(&factorOk);
+            const double delta = item.value("txrep_delta").toDouble(&deltaOk);
+            if (i.key() != "spamassassin" || !factorOk || factor < 0 || factor > 100
+                || !deltaOk || !std::isfinite(delta)) return false;
+            QSqlQuery tx(db);
+            if (!tx.prepare(QStringLiteral("UPDATE spam_filter_results SET txrep_factor=?,txrep_delta=?"
+                    " WHERE account=? AND fingerprint=? AND engine=?"))) return false;
+            tx.addBindValue(factor); tx.addBindValue(delta); tx.addBindValue(account);
+            tx.addBindValue(fingerprint); tx.addBindValue(i.key());
+            if (!tx.exec() || tx.numRowsAffected() != 1) return false;
+        }
     }
     return true;
 }
@@ -149,6 +166,81 @@ bool migrateSpamResults(QSqlDatabase db)
     return false;
 }
 
+// A prediction is captured once, before the first known explicit label or
+// training, and is never replaced by a later scan. Folder-training labels are
+// kept separately from individually confirmed evaluation samples.
+bool ensureSpamFeedback(const QSqlDatabase &db)
+{
+    QSqlQuery q(db);
+    return q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS spam_scan_context ("
+                    "account TEXT NOT NULL, fingerprint TEXT NOT NULL, scanned_at INTEGER NOT NULL,"
+                    "policy TEXT NOT NULL, required_votes INTEGER NOT NULL, engines TEXT NOT NULL,"
+                    "raw_verdict TEXT NOT NULL, independent INTEGER NOT NULL, PRIMARY KEY(account,fingerprint))"))
+        && q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS spam_feedback_labels ("
+                    "account TEXT NOT NULL, fingerprint TEXT NOT NULL, label INTEGER NOT NULL CHECK(label IN (0,1)),"
+                    "source TEXT NOT NULL CHECK(source IN ('manual','folder')),"
+                    "first_confirmed_at INTEGER NOT NULL, confirmed_at INTEGER NOT NULL, PRIMARY KEY(account,fingerprint))"))
+        && q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS spam_feedback_predictions ("
+                    "account TEXT NOT NULL, fingerprint TEXT NOT NULL, engine TEXT NOT NULL,"
+                    "raw_verdict TEXT NOT NULL, score REAL, threshold REAL, model_generation TEXT, model_revision INTEGER,"
+                    "scanned_at INTEGER NOT NULL, policy TEXT, required_votes INTEGER, engines TEXT,"
+                    "PRIMARY KEY(account,fingerprint,engine))"))
+        && q.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS idx_spam_feedback_engine ON spam_feedback_predictions(account,engine)"));
+}
+
+bool ensureSpamTxRepColumns(QSqlDatabase db)
+{
+    if (!db.transaction()) return false;
+    const bool ok = [&] {
+        QSqlQuery q(db);
+        for (const auto &table : {QStringLiteral("spam_filter_results"), QStringLiteral("spam_feedback_predictions")}) {
+            if (!q.exec(QStringLiteral("PRAGMA table_info(%1)").arg(table))) return false;
+            QStringList columns;
+            while (q.next()) columns.append(q.value(1).toString());
+            if (q.lastError().isValid() || columns.isEmpty()) return false;
+            q.finish();
+            if (!columns.contains("txrep_factor")
+                && !q.exec(QStringLiteral("ALTER TABLE %1 ADD COLUMN txrep_factor INTEGER").arg(table))) return false;
+            if (!columns.contains("txrep_delta")
+                && !q.exec(QStringLiteral("ALTER TABLE %1 ADD COLUMN txrep_delta REAL").arg(table))) return false;
+        }
+        return true;
+    }();
+    if (ok && db.commit()) return true;
+    db.rollback();
+    return false;
+}
+
+bool writeSpamScanContext(const QSqlDatabase &db, const QString &account, const QString &key,
+                          const QVariantMap &results, const QString &policy, int votes, qint64 scannedAt)
+{
+    QSqlQuery q(db);
+    // Calls with no policy (including historical callers) must not leave a
+    // previous aggregate attached to a different set of engine measurements.
+    if (!q.prepare(QStringLiteral("DELETE FROM spam_scan_context WHERE account=? AND fingerprint=?"))) return false;
+    q.addBindValue(account); q.addBindValue(key);
+    if (!q.exec()) return false;
+    if (policy.isEmpty()) return true;
+    if ((policy != "any" && policy != "quorum" && policy != "all") || votes < 1 || votes > results.size()) return false;
+    bool independent = true;
+    int spam = 0, ham = 0, errors = 0;
+    for (const auto &value : results) {
+        const auto item = value.toMap();
+        const auto raw = item.value("raw_verdict").toString();
+        if (item.value("manual_override").toBool() || raw.isEmpty()) independent = false;
+        if (raw == "spam") ++spam;
+        else if (raw == "ham") ++ham;
+        else if (raw != "unsure") ++errors;
+    }
+    const QString verdict = errors ? QStringLiteral("error") : spam >= votes ? QStringLiteral("spam")
+        : ham == results.size() ? QStringLiteral("ham") : QStringLiteral("unsure");
+    if (!q.prepare(QStringLiteral("INSERT INTO spam_scan_context VALUES(?,?,?,?,?,?,?,?)"))) return false;
+    q.addBindValue(account); q.addBindValue(key); q.addBindValue(scannedAt); q.addBindValue(policy); q.addBindValue(votes);
+    q.addBindValue(QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(results.keys())).toJson(QJsonDocument::Compact)));
+    q.addBindValue(verdict); q.addBindValue(independent ? 1 : 0);
+    return q.exec();
+}
+
 /// Whether \a name is a table in the cache. Only the migration worker needs
 /// this: it runs on a connection of its own and so cannot ask the instance
 /// whether FTS5 was available when the cache was opened.
@@ -158,6 +250,55 @@ bool tableExists(const QSqlDatabase &db, const QString &name)
     q.prepare(QStringLiteral("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"));
     q.addBindValue(name);
     return q.exec() && q.next();
+}
+
+// Only message identities and outcome counters are persisted here. Mail and
+// classifier data stay in their existing stores. The counters make GUI progress
+// refreshes constant-time even for a very large synchronized folder.
+bool ensureSpamScanQueue(QSqlDatabase db)
+{
+    if (!db.transaction()) return false;
+    QSqlQuery q(db);
+    const bool ok = q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS spam_scan_jobs ("
+        "account TEXT PRIMARY KEY NOT NULL, job_id TEXT UNIQUE NOT NULL, folder TEXT NOT NULL,"
+        "config TEXT NOT NULL, selected INTEGER NOT NULL, unread_only INTEGER NOT NULL, cached_only INTEGER NOT NULL,"
+        "created_at INTEGER NOT NULL, invalidated INTEGER NOT NULL DEFAULT 0,"
+        "imap INTEGER NOT NULL DEFAULT 0, imap_validity TEXT NOT NULL DEFAULT '',"
+        "total INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 0,"
+        "spam INTEGER NOT NULL DEFAULT 0, ham INTEGER NOT NULL DEFAULT 0, unsure INTEGER NOT NULL DEFAULT 0,"
+        "failed INTEGER NOT NULL DEFAULT 0, skipped INTEGER NOT NULL DEFAULT 0, moves INTEGER NOT NULL DEFAULT 0)"))
+        && q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS spam_scan_items ("
+        "job_id TEXT NOT NULL, scoped_folder TEXT NOT NULL, uid INTEGER NOT NULL, remote_id TEXT NOT NULL,"
+        "ordinal INTEGER NOT NULL, outcome TEXT NOT NULL DEFAULT 'pending'"
+        " CHECK(outcome IN ('pending','spam','ham','unsure','failed','skipped')),"
+        "moved INTEGER NOT NULL DEFAULT 0 CHECK(moved IN (0,1)), PRIMARY KEY(job_id,uid))"))
+        && q.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS idx_spam_scan_pending ON spam_scan_items(job_id,outcome,ordinal)"))
+        && q.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS idx_spam_scan_identity ON spam_scan_items(scoped_folder,uid)"))
+        && q.exec(QStringLiteral("CREATE TRIGGER IF NOT EXISTS spam_scan_item_insert AFTER INSERT ON spam_scan_items BEGIN "
+        "UPDATE spam_scan_jobs SET total=total+1,pending=pending+1 WHERE job_id=NEW.job_id; END"))
+        && q.exec(QStringLiteral("CREATE TRIGGER IF NOT EXISTS spam_scan_item_update AFTER UPDATE OF outcome,moved ON spam_scan_items BEGIN "
+        "UPDATE spam_scan_jobs SET pending=pending+(NEW.outcome='pending')-(OLD.outcome='pending'),"
+        "spam=spam+(NEW.outcome='spam')-(OLD.outcome='spam'),"
+        "ham=ham+(NEW.outcome='ham')-(OLD.outcome='ham'),"
+        "unsure=unsure+(NEW.outcome='unsure')-(OLD.outcome='unsure'),"
+        "failed=failed+(NEW.outcome='failed')-(OLD.outcome='failed'),"
+        "skipped=skipped+(NEW.outcome='skipped')-(OLD.outcome='skipped'),"
+        "moves=moves+NEW.moved-OLD.moved WHERE job_id=NEW.job_id; END"))
+        && q.exec(QStringLiteral("CREATE TRIGGER IF NOT EXISTS spam_scan_job_delete AFTER DELETE ON spam_scan_jobs BEGIN "
+        "DELETE FROM spam_scan_items WHERE job_id=OLD.job_id; END"))
+        // A purged or re-keyed row must never be replaced by a newly arrived
+        // message with the same UID. This also covers background cache workers.
+        && q.exec(QStringLiteral("CREATE TRIGGER IF NOT EXISTS spam_scan_message_delete AFTER DELETE ON messages BEGIN "
+        "UPDATE spam_scan_items SET outcome='skipped' WHERE scoped_folder=OLD.folder AND uid=OLD.uid"
+        " AND outcome IN ('pending','failed'); END"))
+        && q.exec(QStringLiteral("CREATE TRIGGER IF NOT EXISTS spam_scan_message_rekey AFTER UPDATE OF folder,uid,remote_id ON messages"
+        " WHEN OLD.folder<>NEW.folder OR OLD.uid<>NEW.uid OR"
+        " IFNULL(NULLIF(OLD.remote_id,''),CAST(OLD.uid AS TEXT))<>IFNULL(NULLIF(NEW.remote_id,''),CAST(NEW.uid AS TEXT)) BEGIN "
+        "UPDATE spam_scan_items SET outcome='skipped' WHERE scoped_folder=OLD.folder AND uid=OLD.uid"
+        " AND outcome IN ('pending','failed'); END"));
+    if (ok && db.commit()) return true;
+    db.rollback();
+    return false;
 }
 
 /// Rows a migration changes per slice. Small enough that the write lock is
@@ -275,6 +416,10 @@ bool MailStore::open()
         qWarning() << "mailstore: local spam training schema initialization failed";
     if (!migrateSpamResults(m_db))
         qWarning() << "mailstore: local spam result migration failed; automatic local spam filing disabled";
+    if (!ensureSpamFeedback(m_db))
+        qWarning() << "mailstore: local spam evaluation schema initialization failed";
+    if (!ensureSpamTxRepColumns(m_db))
+        qWarning() << "mailstore: local spam reputation metadata schema initialization failed";
     // Resumable progress for migrations too long to finish in one run.
     q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS meta_values ("
                           " key TEXT PRIMARY KEY, value TEXT)"));
@@ -290,6 +435,15 @@ bool MailStore::open()
         "CREATE TABLE IF NOT EXISTS bodies ("
         " folder TEXT NOT NULL, uid INTEGER NOT NULL, raw BLOB,"
         " PRIMARY KEY(folder, uid))"));
+    // No bulk rewrite: old detached bodies have lost the original MIME octets.
+    // A later full fetch records the real fingerprint, never a guess from a stub.
+    q.exec(QStringLiteral("ALTER TABLE bodies ADD COLUMN spam_wire_fingerprint TEXT"));
+    q.exec(QStringLiteral("ALTER TABLE bodies ADD COLUMN spam_cache_identity TEXT"));
+    if (!q.exec(QStringLiteral("SELECT spam_wire_fingerprint, spam_cache_identity FROM bodies LIMIT 0"))) {
+        qWarning() << "mailstore: spam body identity schema failed:" << q.lastError().text();
+        return false;
+    }
+    q.finish();
 
     q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS folders ("
                           " mailbox TEXT PRIMARY KEY, sortkey INTEGER)"));
@@ -661,6 +815,8 @@ bool MailStore::open()
     // asks how many rows there are at all; both are this index.
     q.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS idx_outbox_account"
                           " ON outbox(account, state, id)"));
+    if (!ensureSpamScanQueue(m_db))
+        qWarning() << "mailstore: persistent spam scan queue initialization failed";
     return true;
 }
 
@@ -1969,6 +2125,150 @@ QList<MessageListModel::Header> MailStore::localSpamFolderCandidates(const QStri
     return rows;
 }
 
+QVariantMap MailStore::localSpamQueue(const QString &account) const
+{
+    if (!m_db.isOpen() || account.isEmpty()) return {};
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT job_id,folder,config,selected,unread_only,cached_only,created_at,invalidated,"
+        "total,pending,spam,ham,unsure,failed,skipped,moves,imap,imap_validity FROM spam_scan_jobs WHERE account=?"));
+    q.addBindValue(account);
+    if (!q.exec() || !q.next()) return {};
+    QVariantMap out{{"jobId",q.value(0)}, {"folder",q.value(1)},
+        {"config",QJsonDocument::fromJson(q.value(2).toByteArray()).toVariant()},
+        {"selected",q.value(3).toBool()}, {"unreadOnly",q.value(4).toBool()}, {"cachedOnly",q.value(5).toBool()},
+        {"createdAt",q.value(6)}, {"invalidated",q.value(7).toBool()}, {"total",q.value(8)},
+        {"pending",q.value(9)}, {"spam",q.value(10)}, {"ham",q.value(11)}, {"unsure",q.value(12)},
+        {"failed",q.value(13)}, {"skipped",q.value(14)}, {"moves",q.value(15)},
+        {"imap",q.value(16).toBool()}, {"imapValidity",q.value(17)}};
+    out.insert("processed", q.value(8).toLongLong() - q.value(9).toLongLong());
+    return out;
+}
+
+QString MailStore::createLocalSpamQueue(const QString &account, const QString &folder,
+        const QList<MessageListModel::Header> &rows, const QVariantMap &config,
+        bool selected, bool unreadOnly, bool cachedOnly, bool imap, const QString &imapValidity)
+{
+    if (!m_db.isOpen() || account.isEmpty() || folder.isEmpty() || rows.isEmpty()
+        || !m_db.transaction()) return {};
+    SlowGuard guard("createLocalSpamQueue");
+    const QString job = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const bool ok = [&] {
+        QSqlQuery q(m_db);
+        // Never replace an unfinished or failed queue without explicit consent.
+        if (!q.prepare(QStringLiteral("DELETE FROM spam_scan_jobs WHERE account=?"
+            " AND pending=0 AND failed=0 AND invalidated=0"))) return false;
+        q.addBindValue(account);
+        if (!q.exec() || !q.prepare(QStringLiteral("INSERT INTO spam_scan_jobs"
+            "(account,job_id,folder,config,selected,unread_only,cached_only,created_at,imap,imap_validity) VALUES(?,?,?,?,?,?,?,?,?,?)"))) return false;
+        q.addBindValue(account); q.addBindValue(job); q.addBindValue(folder);
+        q.addBindValue(QString::fromUtf8(QJsonDocument::fromVariant(config).toJson(QJsonDocument::Compact)));
+        q.addBindValue(selected ? 1 : 0); q.addBindValue(unreadOnly ? 1 : 0); q.addBindValue(cachedOnly ? 1 : 0);
+        q.addBindValue(QDateTime::currentSecsSinceEpoch());
+        q.addBindValue(imap ? 1 : 0);
+        q.addBindValue(imapValidity.isEmpty() ? QStringLiteral("") : imapValidity);
+        if (!q.exec() || !q.prepare(QStringLiteral("INSERT OR IGNORE INTO spam_scan_items(job_id,scoped_folder,uid,remote_id,ordinal)"
+            " SELECT ?,folder,uid,IFNULL(NULLIF(remote_id,''),CAST(uid AS TEXT)),? FROM messages"
+            " WHERE folder=? AND uid=? AND IFNULL(NULLIF(remote_id,''),CAST(uid AS TEXT))=?"
+            " AND soft_deleted=0 AND (?=0 OR seen=0)"))) return false;
+        qint64 ordinal = 0, inserted = 0;
+        const QString key = scopedIn(account, folder);
+        for (const auto &h : rows) {
+            if (h.uid <= 0) continue;
+            q.bindValue(0, job); q.bindValue(1, ordinal++); q.bindValue(2, key); q.bindValue(3, h.uid);
+            q.bindValue(4, h.remoteId.isEmpty() ? QString::number(h.uid) : h.remoteId);
+            q.bindValue(5, unreadOnly ? 1 : 0);
+            if (!q.exec()) return false;
+            inserted += q.numRowsAffected();
+        }
+        return inserted > 0;
+    }();
+    if (ok && m_db.commit()) return job;
+    m_db.rollback();
+    return {};
+}
+
+QList<MessageListModel::Header> MailStore::pendingLocalSpamQueue(const QString &account,
+        const QString &job, bool *ok) const
+{
+    if (ok) *ok = false;
+    if (!m_db.isOpen() || account.isEmpty() || job.isEmpty()) return {};
+    QSqlQuery q(m_db);
+    q.setForwardOnly(true);
+    q.prepare(QStringLiteral("SELECT i.uid,i.remote_id FROM spam_scan_items i JOIN spam_scan_jobs j ON j.job_id=i.job_id"
+        " WHERE j.account=? AND j.job_id=? AND j.invalidated=0 AND i.outcome='pending' ORDER BY i.ordinal"));
+    q.addBindValue(account); q.addBindValue(job);
+    if (!q.exec()) return {};
+    QList<MessageListModel::Header> rows;
+    while (q.next()) {
+        MessageListModel::Header h;
+        h.uid = q.value(0).toLongLong(); h.remoteId = q.value(1).toString();
+        rows.append(h);
+    }
+    if (q.lastError().isValid()) return {};
+    if (ok) *ok = true;
+    return rows;
+}
+
+bool MailStore::localSpamQueueItemPending(const QString &account, const QString &job,
+        qint64 uid, const QString &remoteId) const
+{
+    if (!m_db.isOpen() || account.isEmpty() || job.isEmpty()) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM spam_scan_items i JOIN spam_scan_jobs j ON j.job_id=i.job_id"
+        " WHERE j.account=? AND j.job_id=? AND j.invalidated=0 AND i.uid=? AND i.remote_id=? AND i.outcome='pending'"));
+    q.addBindValue(account); q.addBindValue(job); q.addBindValue(uid); q.addBindValue(remoteId);
+    return q.exec() && q.next();
+}
+
+bool MailStore::finishLocalSpamQueueItem(const QString &account, const QString &job,
+        qint64 uid, const QString &remoteId, const QString &outcome)
+{
+    if (!m_db.isOpen() || account.isEmpty() || job.isEmpty() || uid <= 0 || remoteId.isEmpty()
+        || !QStringList{"spam","ham","unsure","failed","skipped"}.contains(outcome)) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE spam_scan_items SET outcome=? WHERE job_id=? AND uid=? AND remote_id=? AND outcome='pending'"
+        " AND EXISTS(SELECT 1 FROM spam_scan_jobs WHERE account=? AND job_id=? AND invalidated=0)"));
+    q.addBindValue(outcome); q.addBindValue(job); q.addBindValue(uid); q.addBindValue(remoteId);
+    q.addBindValue(account); q.addBindValue(job);
+    if (!q.exec()) return false;
+    if (q.numRowsAffected() == 1) return true;
+    // The atomic move path or a cache invalidation trigger may already have
+    // finalized this item. Never overwrite that terminal state.
+    q.prepare(QStringLiteral("SELECT 1 FROM spam_scan_items i JOIN spam_scan_jobs j ON j.job_id=i.job_id"
+        " WHERE j.account=? AND j.job_id=? AND i.uid=? AND i.remote_id=? AND i.outcome<>'pending'"));
+    q.addBindValue(account); q.addBindValue(job); q.addBindValue(uid); q.addBindValue(remoteId);
+    return q.exec() && q.next();
+}
+
+bool MailStore::retryLocalSpamQueue(const QString &account, const QString &job)
+{
+    if (!m_db.isOpen() || account.isEmpty() || job.isEmpty()) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE spam_scan_items SET outcome='pending' WHERE job_id=? AND outcome='failed'"
+        " AND EXISTS(SELECT 1 FROM spam_scan_jobs WHERE account=? AND job_id=? AND invalidated=0)"));
+    q.addBindValue(job); q.addBindValue(account); q.addBindValue(job);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+bool MailStore::discardLocalSpamQueue(const QString &account, const QString &job)
+{
+    if (!m_db.isOpen() || account.isEmpty()) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("DELETE FROM spam_scan_jobs WHERE account=? AND (?='' OR job_id=?)"));
+    q.addBindValue(account); q.addBindValue(job.isEmpty() ? QStringLiteral("") : job);
+    q.addBindValue(job.isEmpty() ? QStringLiteral("") : job);
+    return q.exec();
+}
+
+bool MailStore::invalidateLocalSpamQueue(const QString &account, const QString &folder)
+{
+    if (!m_db.isOpen() || account.isEmpty() || folder.isEmpty()) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE spam_scan_jobs SET invalidated=1 WHERE account=? AND folder=? AND (pending>0 OR failed>0)"));
+    q.addBindValue(account); q.addBindValue(folder);
+    return q.exec();
+}
+
 void MailStore::resetLocalSpamVerdicts(const QString &account)
 {
     if (!m_db.isOpen() || account.isEmpty()) return;
@@ -1984,14 +2284,16 @@ void MailStore::resetLocalSpamVerdicts(const QString &account)
 }
 
 bool MailStore::storeLocalSpamResults(const QString &account, const QByteArray &fingerprint,
-                                     const QVariantMap &results)
+                                     const QVariantMap &results, const QString &policy, int requiredVotes)
 {
     if (!m_db.isOpen() || account.isEmpty() || fingerprint.isEmpty() || results.isEmpty()
         || !migrationDone(m_db, spamResultsMigration) || !m_db.transaction()) return false;
     const QString key = QString::fromLatin1(fingerprint);
     // Only replace rows for engines that actually answered this scan. A
     // disabled engine's historic score remains available if it is enabled later.
-    const bool ok = writeSpamResultRows(m_db, account, key, results, QDateTime::currentSecsSinceEpoch());
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    const bool ok = writeSpamResultRows(m_db, account, key, results, now)
+        && writeSpamScanContext(m_db, account, key, results, policy, requiredVotes, now);
     if (ok && m_db.commit()) return true;
     m_db.rollback();
     return false;
@@ -2003,7 +2305,7 @@ QVariantMap MailStore::localSpamResults(const QString &account, const QByteArray
         || !migrationDone(m_db, spamResultsMigration)) return {};
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT engine,score,threshold,verdict,detail,manual_override,"
-                             "raw_verdict,model_generation,model_revision,scanned_at FROM spam_filter_results"
+                             "raw_verdict,model_generation,model_revision,scanned_at,txrep_factor,txrep_delta FROM spam_filter_results"
                              " WHERE account=? AND fingerprint=?"));
     q.addBindValue(account);
     q.addBindValue(QString::fromLatin1(fingerprint));
@@ -2013,12 +2315,119 @@ QVariantMap MailStore::localSpamResults(const QString &account, const QByteArray
         QVariantMap item{{"verdict", q.value(3)}, {"detail", q.value(4)}};
         if (q.value(5).toBool()) item.insert("manual_override", true);
         const QList<QPair<int, QString>> optional{{1,"score"},{2,"threshold"},{6,"raw_verdict"},
-            {7,"model_generation"},{8,"model_revision"},{9,"scanned_at"}};
+            {7,"model_generation"},{8,"model_revision"},{9,"scanned_at"},{10,"txrep_factor"},{11,"txrep_delta"}};
         for (const auto &field : optional)
             if (!q.value(field.first).isNull()) item.insert(field.second, q.value(field.first));
         out.insert(q.value(0).toString(), item);
     }
     return q.lastError().isValid() ? QVariantMap{} : out;
+}
+
+bool MailStore::recordLocalSpamFeedback(const QString &account, const QByteArray &fingerprint,
+                                       bool spam, bool folderTraining)
+{
+    if (!m_db.isOpen() || account.isEmpty() || fingerprint.isEmpty() || !m_db.transaction()) return false;
+    const QString key = QString::fromLatin1(fingerprint);
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    const bool ok = [&] {
+        QSqlQuery q(m_db);
+        if (!q.prepare(QStringLiteral("INSERT OR IGNORE INTO spam_feedback_labels VALUES(?,?,?,?,?,?)"))) return false;
+        q.addBindValue(account); q.addBindValue(key); q.addBindValue(spam ? 1 : 0);
+        q.addBindValue(folderTraining ? QStringLiteral("folder") : QStringLiteral("manual"));
+        q.addBindValue(now); q.addBindValue(now);
+        if (!q.exec()) return false;
+        const bool first = q.numRowsAffected() == 1;
+        if (!first) {
+            // Correcting a label changes the ground truth, never the prediction.
+            // A bulk folder label cannot overwrite a user's individual answer.
+            if (folderTraining) return true;
+            if (!q.prepare(QStringLiteral("UPDATE spam_feedback_labels SET label=?,source='manual',confirmed_at=?"
+                                          " WHERE account=? AND fingerprint=?"))) return false;
+            q.addBindValue(spam ? 1 : 0); q.addBindValue(now); q.addBindValue(account); q.addBindValue(key);
+            return q.exec();
+        }
+        // Missing/legacy results and known previously trained messages are
+        // not honest evaluation data. Do not invent a score or count a later
+        // scan of a learned message as an independent prediction.
+        if (!q.prepare(QStringLiteral("INSERT INTO spam_feedback_predictions("
+                "account,fingerprint,engine,raw_verdict,score,threshold,model_generation,model_revision,scanned_at,txrep_factor,txrep_delta)"
+                " SELECT r.account,r.fingerprint,r.engine,r.raw_verdict,r.score,r.threshold,r.model_generation,r.model_revision,r.scanned_at,r.txrep_factor,r.txrep_delta"
+                " FROM spam_filter_results r WHERE r.account=? AND r.fingerprint=? AND r.manual_override=0"
+                " AND r.raw_verdict IN ('spam','ham','unsure','error') AND r.scanned_at>0 AND r.scanned_at<=?"
+                " AND NOT EXISTS (SELECT 1 FROM spam_training t WHERE t.account=r.account"
+                " AND t.fingerprint=r.fingerprint AND t.engine=r.engine)"))) return false;
+        q.addBindValue(account); q.addBindValue(key); q.addBindValue(now);
+        if (!q.exec()) return false;
+        // An aggregate is comparable only for a complete original scan with
+        // no known prior learning. It is not reconstructed from mixed scans.
+        if (!q.prepare(QStringLiteral("INSERT INTO spam_feedback_predictions("
+                "account,fingerprint,engine,raw_verdict,scanned_at,policy,required_votes,engines)"
+                " SELECT s.account,s.fingerprint,'@combined',s.raw_verdict,s.scanned_at,s.policy,s.required_votes,s.engines"
+                " FROM spam_scan_context s WHERE s.account=? AND s.fingerprint=? AND s.independent=1 AND s.scanned_at<=?"
+                " AND NOT EXISTS(SELECT 1 FROM spam_training t WHERE t.account=s.account AND t.fingerprint=s.fingerprint)"))) return false;
+        q.addBindValue(account); q.addBindValue(key); q.addBindValue(now);
+        return q.exec();
+    }();
+    if (ok && m_db.commit()) return true;
+    m_db.rollback();
+    return false;
+}
+
+QVariantMap MailStore::localSpamAccuracy(const QString &account) const
+{
+    if (!m_db.isOpen() || account.isEmpty()) return {{"available", false}};
+    QSqlQuery q(m_db);
+    if (!q.prepare(QStringLiteral("SELECT source,COUNT(*) FROM spam_feedback_labels WHERE account=? GROUP BY source")))
+        return {{"available", false}};
+    q.addBindValue(account);
+    if (!q.exec()) return {{"available", false}};
+    qint64 confirmed = 0, folder = 0;
+    while (q.next()) {
+        if (q.value(0).toString() == "manual") confirmed = q.value(1).toLongLong();
+        else folder = q.value(1).toLongLong();
+    }
+    if (q.lastError().isValid()) return {{"available", false}};
+    if (!q.prepare(QStringLiteral("SELECT p.engine,COUNT(*),SUM(l.label=1),SUM(l.label=0),"
+            "SUM(l.label=1 AND p.raw_verdict='spam'),SUM(l.label=0 AND p.raw_verdict='ham'),"
+            "SUM(l.label=0 AND p.raw_verdict='spam'),SUM(l.label=1 AND p.raw_verdict='ham'),"
+            "SUM(p.raw_verdict='unsure'),SUM(p.raw_verdict='error')"
+            " FROM spam_feedback_predictions p JOIN spam_feedback_labels l ON l.account=p.account AND l.fingerprint=p.fingerprint"
+            " WHERE p.account=? AND l.source='manual' GROUP BY p.engine"))) return {{"available", false}};
+    q.addBindValue(account);
+    if (!q.exec()) return {{"available", false}};
+    QVariantMap engines;
+    auto percent = [](qint64 n, qint64 d) -> QVariant { return d > 0 ? QVariant(100.0 * double(n) / double(d)) : QVariant(); };
+    while (q.next()) {
+        const qint64 n = q.value(1).toLongLong(), spam = q.value(2).toLongLong(), ham = q.value(3).toLongLong();
+        const qint64 tp = q.value(4).toLongLong(), tn = q.value(5).toLongLong(), fp = q.value(6).toLongLong();
+        const qint64 fn = q.value(7).toLongLong(), unsure = q.value(8).toLongLong(), errors = q.value(9).toLongLong();
+        engines.insert(q.value(0).toString(), QVariantMap{{"samples", n}, {"spamSamples", spam}, {"hamSamples", ham},
+            {"correct", tp + tn}, {"trueSpam", tp}, {"trueHam", tn}, {"falseSpam", fp}, {"missedSpam", fn},
+            {"unsure", unsure}, {"errors", errors}, {"accuracy", percent(tp + tn, n)},
+            {"recall", percent(tp, spam)}, {"falsePositiveRate", percent(fp, ham)},
+            {"missedSpamRate", percent(fn, spam)}, {"unsureRate", percent(unsure, n)}, {"errorRate", percent(errors, n)}});
+    }
+    if (q.lastError().isValid()) return {{"available", false}};
+    // Independent confirmed predictions only. Separate cohorts, not a paired
+    // experiment: these percentages cannot demonstrate a causal improvement.
+    if (!q.prepare(QStringLiteral("SELECT CASE WHEN p.txrep_factor IS NULL THEN 'off' ELSE 'on' END,"
+            "COUNT(*),SUM((l.label=1 AND p.raw_verdict='spam') OR (l.label=0 AND p.raw_verdict='ham')),"
+            "SUM(l.label=1),SUM(l.label=0),SUM(l.label=1 AND p.raw_verdict='spam'),"
+            "SUM(l.label=0 AND p.raw_verdict='spam'),AVG(p.txrep_delta),SUM(ABS(p.txrep_delta)>0.000001)"
+            " FROM spam_feedback_predictions p JOIN spam_feedback_labels l ON l.account=p.account AND l.fingerprint=p.fingerprint"
+            " WHERE p.account=? AND p.engine='spamassassin' AND l.source='manual' GROUP BY 1"))) return {{"available", false}};
+    q.addBindValue(account);
+    if (!q.exec()) return {{"available", false}};
+    QVariantMap txrep;
+    while (q.next()) {
+        const qint64 n = q.value(1).toLongLong(), spam = q.value(3).toLongLong(), ham = q.value(4).toLongLong();
+        txrep.insert(q.value(0).toString(), QVariantMap{{"samples", n}, {"spamSamples", spam}, {"hamSamples", ham},
+            {"accuracy", percent(q.value(2).toLongLong(), n)}, {"recall", percent(q.value(5).toLongLong(), spam)},
+            {"falsePositiveRate", percent(q.value(6).toLongLong(), ham)}, {"meanDelta", q.value(7)},
+            {"adjusted", q.value(8).toLongLong()}});
+    }
+    if (q.lastError().isValid()) return {{"available", false}};
+    return {{"available", true}, {"confirmed", confirmed}, {"folderTraining", folder}, {"engines", engines}, {"txrep", txrep}};
 }
 
 void MailStore::clearLocalSpamResults(const QString &account)
@@ -2030,13 +2439,29 @@ void MailStore::clearLocalSpamResults(const QString &account)
         // Clear this account's old cache too; a future migration must never
         // resurrect scores deliberately reset by the user.
         for (const auto &sql : {QStringLiteral("DELETE FROM spam_filter_results WHERE account=?"),
-                                QStringLiteral("DELETE FROM local_spam_results WHERE account=?")}) {
+                                QStringLiteral("DELETE FROM local_spam_results WHERE account=?"),
+                                QStringLiteral("DELETE FROM spam_scan_context WHERE account=?")}) {
             if (!q.prepare(sql)) return false;
             q.addBindValue(account);
             if (!q.exec()) return false;
         }
         return true;
     }();
+    if (!ok || !m_db.commit()) m_db.rollback();
+}
+
+void MailStore::clearLocalSpamFeedback(const QString &account)
+{
+    if (!m_db.isOpen() || account.isEmpty() || !m_db.transaction()) return;
+    QSqlQuery q(m_db);
+    bool ok = true;
+    for (const auto &sql : {QStringLiteral("DELETE FROM spam_feedback_predictions WHERE account=?"),
+                            QStringLiteral("DELETE FROM spam_feedback_labels WHERE account=?")}) {
+        if (!q.prepare(sql)) { ok = false; break; }
+        q.addBindValue(account);
+        if (!q.exec()) { ok = false; break; }
+    }
+    q.finish();
     if (!ok || !m_db.commit()) m_db.rollback();
 }
 
@@ -2463,6 +2888,38 @@ QByteArray MailStore::cachedBody(const QString &folder, qint64 uid)
     return {};
 }
 
+QByteArray MailStore::spamCacheIdentity(const QByteArray &stub, const QList<PartRef> &parts)
+{
+    if (parts.isEmpty() || stub.isEmpty() || stub.size() > LocalSpamFingerprint::maxMessage) return {};
+    // A stub alone cannot identify the original mail: different attachments
+    // can produce identical stubs. Include every MIME part ID and payload hash.
+    QList<QByteArray> refs;
+    for (const auto &part : parts) {
+        if (part.partId.isEmpty() || part.hash.isEmpty()) return {};
+        const auto id = part.partId.toUtf8();
+        const auto hash = part.hash.toUtf8();
+        refs.append(QByteArray::number(qlonglong(id.size())) + ':' + id
+                    + QByteArray::number(qlonglong(hash.size())) + ':' + hash);
+    }
+    std::sort(refs.begin(), refs.end());
+    QByteArray identity = LocalSpamFingerprint::of(stub);
+    for (const auto &ref : refs) identity += ref;
+    return QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex();
+}
+
+QByteArray MailStore::cachedSpamWireFingerprint(const QString &account, const QString &folder,
+                                               qint64 uid, const QByteArray &cacheIdentity)
+{
+    if (!m_db.isOpen() || account.isEmpty() || folder.isEmpty() || uid <= 0 || cacheIdentity.isEmpty()) return {};
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT spam_wire_fingerprint FROM bodies WHERE folder=? AND uid=?"
+                             " AND spam_cache_identity=?"));
+    q.addBindValue(scopedIn(account, folder));
+    q.addBindValue(uid);
+    q.addBindValue(QString::fromLatin1(cacheIdentity));
+    return q.exec() && q.next() ? q.value(0).toByteArray() : QByteArray();
+}
+
 void MailStore::storeParts(const QString &folder, qint64 uid, const QList<PartRef> &parts)
 {
     storePartsOn(m_db, scoped(folder), uid, parts);
@@ -2621,27 +3078,29 @@ int MailStore::migrateAttachmentsChunk(
         QString folder;
         qint64 uid;
         QByteArray raw;
+        bool alreadyDetached;
     };
     QList<Row> rows;
     {
         QSqlQuery q(db);
         q.prepare(QStringLiteral(
-            "SELECT rowid, folder, uid, raw FROM bodies WHERE rowid > ?"
-            " ORDER BY rowid LIMIT ?"));
+            "SELECT b.rowid, b.folder, b.uid, b.raw, EXISTS(SELECT 1 FROM message_parts p"
+            " WHERE p.folder=b.folder AND p.uid=b.uid) FROM bodies b WHERE b.rowid > ?"
+            " ORDER BY b.rowid LIMIT ?"));
         q.addBindValue(cursor);
         q.addBindValue(limit);
         if (!q.exec())
             return 0;
         while (q.next())
             rows.append({q.value(0).toLongLong(), q.value(1).toString(),
-                         q.value(2).toLongLong(), q.value(3).toByteArray()});
+                         q.value(2).toLongLong(), q.value(3).toByteArray(), q.value(4).toBool()});
     }
     if (rows.isEmpty())
         return 0;
 
     db.transaction();
     QSqlQuery upd(db);
-    upd.prepare(QStringLiteral("UPDATE bodies SET raw = ? WHERE rowid = ?"));
+    upd.prepare(QStringLiteral("UPDATE bodies SET raw=?, spam_wire_fingerprint=?, spam_cache_identity=? WHERE rowid=?"));
     for (const Row &row : rows) {
         cursor = row.rowid;
         QList<PartRef> parts;
@@ -2649,7 +3108,10 @@ int MailStore::migrateAttachmentsChunk(
         if (parts.isEmpty())
             continue; // nothing big enough to lift out
         bytesSaved += row.raw.size() - stub.size();
+        const auto wire = row.alreadyDetached ? QByteArray() : LocalSpamFingerprint::complete(row.raw);
         upd.addBindValue(stub);
+        upd.addBindValue(QString::fromLatin1(wire));
+        upd.addBindValue(QString::fromLatin1(wire.isEmpty() ? QByteArray() : spamCacheIdentity(stub, parts)));
         upd.addBindValue(row.rowid);
         upd.exec();
         storePartsOn(db, row.folder, row.uid, parts);
@@ -2715,7 +3177,7 @@ void MailStore::writeBodiesOn(QSqlDatabase &db, const QList<BodyWrite> &batch)
     db.transaction();
     QSqlQuery body(db);
     body.prepare(QStringLiteral(
-        "INSERT OR REPLACE INTO bodies (folder, uid, raw) VALUES (?, ?, ?)"));
+        "INSERT OR REPLACE INTO bodies (folder, uid, raw, spam_wire_fingerprint, spam_cache_identity) VALUES (?, ?, ?, ?, ?)"));
     QSqlQuery del(db);
     del.prepare(QStringLiteral(
         "DELETE FROM fts WHERE rowid ="
@@ -2731,7 +3193,15 @@ void MailStore::writeBodiesOn(QSqlDatabase &db, const QList<BodyWrite> &batch)
         body.addBindValue(w.scopedFolder);
         body.addBindValue(w.uid);
         body.addBindValue(w.raw);
-        body.exec();
+        // If a writer already stripped parts, only its pre-strip fingerprint
+        // is valid. In particular do not hash a legacy stub as complete MIME.
+        const auto wire = w.parts.isEmpty() ? QByteArray() : w.spamWireFingerprint;
+        body.addBindValue(QString::fromLatin1(wire));
+        body.addBindValue(QString::fromLatin1(wire.isEmpty() ? QByteArray() : spamCacheIdentity(w.raw, w.parts)));
+        if (!body.exec()) {
+            db.rollback();
+            return;
+        }
         del.addBindValue(w.scopedFolder);
         del.addBindValue(w.uid);
         del.exec();
@@ -2776,11 +3246,20 @@ void MailStore::storeBody(const QString &folder, qint64 uid, const QByteArray &r
     const QString key = scoped(folder);
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral(
-        "INSERT OR REPLACE INTO bodies (folder, uid, raw) VALUES (?, ?, ?)"));
+        "INSERT OR REPLACE INTO bodies (folder, uid, raw, spam_wire_fingerprint, spam_cache_identity) VALUES (?, ?, ?, ?, ?)"));
     q.addBindValue(key);
     q.addBindValue(uid);
     q.addBindValue(raw);
-    q.exec();
+    // This synchronous path is passed complete fetched MIME. A background
+    // writer may already have recorded part refs for this very same body.
+    const auto parts = partsFor(folder, uid);
+    const auto wire = parts.isEmpty() ? QByteArray() : LocalSpamFingerprint::complete(raw);
+    q.addBindValue(QString::fromLatin1(wire));
+    q.addBindValue(QString::fromLatin1(wire.isEmpty() ? QByteArray() : spamCacheIdentity(raw, parts)));
+    if (!q.exec()) {
+        m_db.rollback();
+        return;
+    }
 
     if (m_ftsAvailable) {
         // Re-index this message with the body text included (rowid-keyed —
@@ -3034,6 +3513,7 @@ void MailStore::clearFolder(const QString &folder)
         return;
     SlowGuard guard("clearFolder");
     m_db.transaction();
+    invalidateLocalSpamQueue(m_accountKey, folder);
     QSqlQuery q(m_db);
     // Attachment payloads are refcounted, so the folder's references have to
     // be given back before its part rows go — otherwise the files leak.
@@ -4653,6 +5133,38 @@ qint64 MailStore::appendJournalOp(JournalOp op)
         return 0;
     }
     return q.lastInsertId().toLongLong();
+}
+
+qint64 MailStore::appendLocalSpamQueueMove(JournalOp op, const QString &job, bool unreadOnly)
+{
+    if (!m_db.isOpen() || job.isEmpty() || op.account.isEmpty() || op.folder.isEmpty()
+        || op.target.isEmpty() || op.folder == op.target || op.op != QLatin1String("move")
+        || op.uids.size() != 1 || op.remoteIds.size() != 1 || !m_db.transaction()) return 0;
+    const qint64 uid = op.uids.first();
+    const QString id = op.remoteIds.first();
+    qint64 journalId = 0;
+    const bool ok = [&] {
+        QSqlQuery q(m_db);
+        // Claim the still-pending item in the same transaction as the journal
+        // and the provisional hide. A crash cannot enqueue the same move twice.
+        q.prepare(QStringLiteral("UPDATE spam_scan_items SET outcome='spam',moved=1"
+            " WHERE job_id=? AND uid=? AND remote_id=? AND scoped_folder=? AND outcome='pending'"
+            " AND EXISTS(SELECT 1 FROM spam_scan_jobs WHERE account=? AND folder=? AND job_id=? AND invalidated=0)"));
+        q.addBindValue(job); q.addBindValue(uid); q.addBindValue(id); q.addBindValue(scopedIn(op.account, op.folder));
+        q.addBindValue(op.account); q.addBindValue(op.folder); q.addBindValue(job);
+        if (!q.exec() || q.numRowsAffected() != 1) return false;
+        q.prepare(QStringLiteral("UPDATE messages SET soft_deleted=1 WHERE folder=? AND uid=?"
+            " AND IFNULL(NULLIF(remote_id,''),CAST(uid AS TEXT))=? AND soft_deleted=0"
+            " AND IFNULL(spam_state,0)<>? AND (?=0 OR seen=0)"));
+        q.addBindValue(scopedIn(op.account, op.folder)); q.addBindValue(uid); q.addBindValue(id);
+        q.addBindValue(MessageListModel::SpamUserCleared); q.addBindValue(unreadOnly ? 1 : 0);
+        if (!q.exec() || q.numRowsAffected() != 1) return false;
+        journalId = appendJournalOp(op);
+        return journalId > 0;
+    }();
+    if (ok && m_db.commit()) return journalId;
+    m_db.rollback();
+    return 0;
 }
 
 QList<MailStore::JournalOp> MailStore::journalOps(const QString &account) const
