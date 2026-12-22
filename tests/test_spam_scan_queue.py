@@ -41,6 +41,11 @@ MOVE_HIDE = next(s for s in MOVE if s.startswith('UPDATE messages'))
 JOURNAL = sql('qint64 MailStore::appendJournalOp(', 'qint64 MailStore::appendLocalSpamQueueMove(', 'INSERT INTO journal')
 
 
+POPULATE = next(s for s in CREATE if s.startswith('INSERT INTO spam_scan_items'))
+PRIORITY = sql('bool MailStore::prioritizeLocalSpamQueue(', 'QString MailStore::createLocalSpamQueue(', 'UPDATE spam_scan_jobs')
+LIST = sql('QVariantList MailStore::localSpamQueues(', 'bool MailStore::prioritizeLocalSpamQueue(', 'SELECT job_id')
+
+
 class ScanQueueTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -74,13 +79,13 @@ class ScanQueueTests(unittest.TestCase):
 
     def create(self, account='a', job='job-a', unread=False, rows=range(1, 6)):
         with self.db:
-            self.db.execute(DELETE_JOB, (account,))
+            self.db.execute(DELETE_JOB, (account,'Inbox'))
             self.db.execute(INSERT_JOB, (account, job, 'Inbox', '{"enabled":true}', 0, int(unread), 0, 100, 1, '123'))
             for ordinal, uid in enumerate(rows):
                 self.db.execute(INSERT_ITEM, (job, ordinal, self.folder(account), uid, str(uid), int(unread)))
 
     def status(self, account='a'):
-        cursor = self.db.execute(STATUS, (account,))
+        cursor = self.db.execute(LIST, (account,))
         row = cursor.fetchone()
         if row is None:
             return {}
@@ -134,6 +139,80 @@ class ScanQueueTests(unittest.TestCase):
         self.assertEqual(self.status()['ham'], 1)
         self.assertEqual(self.status()['pending'], 4)
         self.check_counts()
+
+    def reserve(self, folder, job, unread=0):
+        self.db.execute(INSERT_JOB, ('a', job, folder, '{}', 0, unread, 0, 100, 1, '123'))
+
+    def test_priority_fifo_and_independent_discard(self):
+        self.create()
+        with self.db:
+            self.reserve('Archive', 'archive')
+            self.reserve('Another', 'another')
+            self.assertEqual(self.db.execute(PRIORITY, (1, 'b', 'archive')).rowcount, 0)
+            self.db.execute(PRIORITY, (1, 'a', 'archive'))
+            self.db.execute(PRIORITY, (-1, 'a', 'job-a'))
+        def order():
+            return [r[0] for r in self.db.execute(LIST, ('a',))]
+        self.assertEqual(order(), ['archive','another','job-a'])
+        self.assertIsNone(self.db.execute(STATUS, ('b','archive')).fetchone())
+        self.assertEqual(self.db.execute(STATUS, ('a','archive')).fetchone()[1], 'Archive')
+        self.db.execute(PRIORITY, (1, 'a', 'job-a'))
+        self.assertEqual(order(), ['job-a','archive','another'])
+        self.db.execute(DISCARD, ('a','archive','archive'))
+        self.assertEqual(order(), ['job-a','another'])
+        self.check_counts()
+
+    def test_worker_unread_snapshot_and_reopen(self):
+        with self.db:
+            self.reserve('Inbox', 'job-a', 1)
+        args = (self.folder('a'), 'a', 'Inbox', 'job-a')
+        worker = sqlite3.connect(self.path)
+        try:
+            with worker:
+                self.assertEqual(worker.execute(POPULATE, args).rowcount, 2)
+                self.assertEqual(worker.execute(POPULATE, args).rowcount, 0)
+        finally:
+            worker.close()
+        self.assertEqual(list(self.db.execute(PENDING, ('a','job-a'))), [(2,'2'),(4,'4')])
+        self.check_counts()
+
+    def test_cancel_or_invalidate_before_snapshot(self):
+        args = (self.folder('a'), 'a', 'Inbox', 'job-a')
+        self.reserve('Inbox', 'job-a')
+        self.db.execute(INVALIDATE, ('a','Inbox'))
+        self.assertEqual(self.db.execute(POPULATE, args).rowcount, 0)
+        self.db.execute(DISCARD, ('a','job-a','job-a'))
+        self.reserve('Inbox', 'replacement')
+        self.assertEqual(self.db.execute(POPULATE, args).rowcount, 0)
+        self.db.execute(next(s for s in SCHEMA if s.startswith('DELETE FROM spam_scan_jobs WHERE total=0')))
+        self.assertEqual(self.status(), {})
+
+    def test_upgrade_7a_with_completed_and_failed_items(self):
+        create = next(s for s in SCHEMA if s.startswith('CREATE TABLE IF NOT EXISTS spam_scan_jobs'))
+        legacy = create.split(',priority INTEGER')[0].replace('account TEXT NOT NULL', 'account TEXT PRIMARY KEY NOT NULL') + ')'
+        with self.db:
+            self.db.execute('DROP TABLE spam_scan_jobs')
+            self.db.execute(legacy)
+            for statement in SCHEMA:
+                if statement.startswith('CREATE TRIGGER'):
+                    self.db.execute(statement)
+        self.create()
+        self.finish(1, 'ham')
+        self.finish(2, 'failed')
+        with self.db:
+            self.db.execute('BEGIN')
+            for statement in SCHEMA:
+                self.db.execute(statement)
+        self.assertEqual(self.status()['priority'], 0)
+        self.assertEqual(self.status()['failed'], 1)
+        self.assertEqual(self.status()['pending'], 3)
+        self.assertEqual(self.status()['imap_validity'], '123')
+        self.finish(3, 'spam')
+        self.check_counts()
+        self.reserve('Archive', 'archive')
+        self.db.execute(DISCARD, ('a','job-a','job-a'))
+        self.assertEqual(self.status()['job_id'], 'archive')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM spam_scan_items').fetchone()[0], 0)
 
     def test_replace_unfinished_is_forbidden(self):
         self.create()

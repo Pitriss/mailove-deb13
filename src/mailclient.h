@@ -14,6 +14,7 @@
 #include <QSet>
 #include <QString>
 #include <QTimer>
+#include <QThreadPool>
 #include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
@@ -326,8 +327,9 @@ public:
     Q_INVOKABLE bool localSpamFolderScanning(const QString &account, const QString &folder) const;
     Q_INVOKABLE void findLocalSpamInFolder(const QString &account, const QString &folder, bool unreadOnly, bool cachedOnly = false);
     Q_INVOKABLE void cancelLocalSpamFolderScan(const QString &account, const QString &folder);
-    Q_INVOKABLE void resumeLocalSpamQueue(int index, bool retryFailed = false);
-    Q_INVOKABLE void pauseLocalSpamQueue(int index);
+    Q_INVOKABLE void resumeLocalSpamQueue(int index, bool retryFailed, const QString &job);
+    Q_INVOKABLE void pauseLocalSpamQueue(int index, const QString &job);
+    Q_INVOKABLE void prioritizeSpamJob(int index, const QString &job, int priority);
     Q_INVOKABLE void discardLocalSpamQueue(int index, const QString &job);
 
     // Stable preference key, not the account's reorderable list index.
@@ -1417,11 +1419,16 @@ private:
     QString localSpamScanReport(const LocalSpamScanStats &stats, const LocalSpam::Config &config) const;
     void finishLocalSpamScan(const QString &account, const QString &title,
                              const LocalSpamScanStats &stats, const LocalSpam::Config &config);
-    QVariantMap localSpamQueueStatus(const QString &account) const;
+    QVariantMap localSpamQueueStatus(const QString &account, QVariantMap queue) const;
+    void dispatchSpamJob();
+    QThreadPool m_spamQueuePool;
+    QHash<QString, bool> m_readySpamJobs; // job ID -> requires resume checks
+    QHash<QString, QString> m_activeSpamJobs; // account -> job ID
     void startLocalSpamQueue(const QString &account, const QString &folder,
                              const QList<MessageListModel::Header> &rows,
                              bool selected, bool unreadOnly, bool cachedOnly);
-    void runLocalSpamQueue(const QString &account, const QVariantMap &queue, bool resumed = false);
+    void runLocalSpamQueue(const QString &account, const QVariantMap &queue, bool resumed,
+                           const QList<MessageListModel::Header> &rows);
     void invalidateLocalSpamQueueFor(const QString &account, const QString &folder);
     void scanLocalSpam(MailBackend *backend, const QString &account, const QString &folder,
                        const QList<MessageListModel::Header> &rows,

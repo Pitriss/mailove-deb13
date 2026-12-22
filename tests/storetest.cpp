@@ -358,6 +358,26 @@ int main(int argc, char **argv)
         check(store.createLocalSpamQueue(qa, qf, messages, config, false, false, false).isEmpty()
               && state().value("jobId").toString() == job,
               QStringLiteral("an unfinished queue cannot silently be replaced"));
+        const QString archive = QStringLiteral("QueueArchive");
+        store.storeHeadersIn(qa, archive, messages);
+        const auto second = store.createLocalSpamQueue(qa, archive, {}, config, false, false, true, false, {}, true);
+        check(!second.isEmpty() && store.localSpamQueues(qa).size() == 2
+              && !store.prioritizeLocalSpamQueue(qb, second, 1)
+              && store.prioritizeLocalSpamQueue(qa, second, 1)
+              && state().value("jobId").toString() == second,
+              QStringLiteral("a second folder can be prioritized only by its account"));
+        {
+            auto db = MailStore::openWorkerConnection(QStringLiteral("queue-snapshot-test"));
+            bool loaded = false;
+            check(MailStore::populateSpamFolderOn(db, qa, archive, second)
+                  && MailStore::pendingSpamOn(db, qa, second, &loaded).size() == 5 && loaded,
+                  QStringLiteral("a worker connection snapshots and loads the second folder"));
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("queue-snapshot-test"));
+        check(store.localSpamQueue(qa, job).value("pending").toInt() == 5
+              && store.discardLocalSpamQueue(qa, second)
+              && state().value("jobId").toString() == job,
+              QStringLiteral("discarding a sibling job leaves the first snapshot untouched"));
         check(store.finishLocalSpamQueueItem(qa, job, 1, QStringLiteral("1"), QStringLiteral("ham"))
               && store.finishLocalSpamQueueItem(qa, job, 1, QStringLiteral("1"), QStringLiteral("spam"))
               && !store.finishLocalSpamQueueItem(qb, job, 2, QStringLiteral("2"), QStringLiteral("ham"))

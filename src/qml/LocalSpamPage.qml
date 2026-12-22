@@ -13,7 +13,6 @@ QQC2.ScrollView {
     clip: true
     contentWidth: availableWidth
     property var info: ({})
-    readonly property var scanQueue: info.scanQueue || ({})
     property var stats: ({})
     property var accuracy: ({})
     property var installed: ({})
@@ -183,88 +182,106 @@ QQC2.ScrollView {
             text: "Select a server mail account. Local archives and demo mode are not filtered."
             wrapMode: Text.Wrap
         }
-        // A saved scan remains visible even if the application exited mid-batch.
-        QQC2.GroupBox {
-            title: "Saved spam scan"
+        QQC2.Label {
             Layout.fillWidth: true
-            visible: page.usable && !!page.scanQueue.jobId
-            ColumnLayout {
-                anchors.fill: parent
-                QQC2.Label {
-                    Layout.fillWidth: true
-                    text: (page.scanQueue.folder || "") + " | "
-                        + (page.scanQueue.cachedOnly ? "Stored-score recalculation"
-                            : page.scanQueue.selected ? "Selected messages"
-                            : page.scanQueue.unreadOnly ? "Unread messages" : "Whole folder")
-                    wrapMode: Text.Wrap
-                    textFormat: Text.PlainText
-                }
-                QQC2.Label {
-                    Layout.fillWidth: true
-                    text: page.scanQueue.running ? (page.scanQueue.pausing ? "Pausing after current batch" : "Running")
-                        : page.scanQueue.invalidated ? "Invalidated — cannot resume"
-                        : (page.scanQueue.pending || 0) > 0 ? "Paused — progress retained"
-                        : (page.scanQueue.failed || 0) > 0 ? "Finished with failures — retry available" : "Finished"
-                    font.bold: true
-                }
-                QQC2.ProgressBar {
-                    Layout.fillWidth: true
-                    from: 0
-                    to: Math.max(1, page.scanQueue.total || 0)
-                    value: page.scanQueue.processed || 0
-                }
-                QQC2.Label {
-                    Layout.fillWidth: true
-                    text: (page.scanQueue.processed || 0) + "/" + (page.scanQueue.total || 0) + " processed"
-                        + " | pending " + (page.scanQueue.pending || 0) + " | failed " + (page.scanQueue.failed || 0)
-                        + " | skipped " + (page.scanQueue.skipped || 0)
-                    wrapMode: Text.Wrap
-                }
-                QQC2.Label {
-                    Layout.fillWidth: true
-                    text: "Spam " + (page.scanQueue.spam || 0) + " | ham " + (page.scanQueue.ham || 0)
-                        + " | unsure " + (page.scanQueue.unsure || 0) + " | moves queued " + (page.scanQueue.moves || 0)
-                    wrapMode: Text.Wrap
-                }
-                QQC2.Label {
-                    Layout.fillWidth: true
-                    visible: !page.scanQueue.running && !!page.scanQueue.blocked
-                    text: page.scanQueue.blocked || ""
-                    wrapMode: Text.Wrap
-                    textFormat: Text.PlainText
-                }
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: Kirigami.Units.smallSpacing
-                    QQC2.Button {
-                        text: "Pause"
-                        enabled: !!page.scanQueue.running && !page.scanQueue.pausing
-                        onClicked: Mail.pauseLocalSpamQueue(account.currentIndex)
+            visible: page.usable && (page.info.scanQueues || []).length > 0
+            text: "One scan per folder. Higher priority runs first after the current scan. Pause a running scan before discarding it. After restart, open the source folder and resume explicitly with the original settings."
+            wrapMode: Text.Wrap
+        }
+        Repeater {
+            model: (page.info.scanQueues || []).length
+            QQC2.GroupBox {
+                id: card
+                required property int index
+                readonly property var job: (page.info.scanQueues || [])[index] || ({})
+                title: "Saved spam scan"
+                Layout.fillWidth: true
+                visible: page.usable && !!card.job.jobId
+                ColumnLayout {
+                    anchors.fill: parent
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        text: (card.job.folder || "") + " | "
+                            + (card.job.cachedOnly ? "Stored-score recalculation"
+                                : card.job.selected ? "Selected messages"
+                                : card.job.unreadOnly ? "Unread messages" : "Whole folder")
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
                     }
-                    QQC2.Button {
-                        text: "Resume"
-                        enabled: !page.dirty && page.scanQueue.canResume === true && (page.scanQueue.pending || 0) > 0
-                        onClicked: Mail.resumeLocalSpamQueue(account.currentIndex, false)
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        text: card.job.running ? (card.job.pausing ? "Pausing after current batch" : "Running")
+                            : card.job.invalidated ? "Invalidated — cannot resume"
+                            : card.job.preparing ? "Preparing message list…"
+                            : card.job.waiting ? "Queued"
+                            : (card.job.pending || 0) > 0 ? "Paused — progress retained"
+                            : (card.job.failed || 0) > 0 ? "Finished with failures — retry available" : "Finished"
+                        font.bold: true
                     }
-                    QQC2.Button {
-                        text: "Retry failures"
-                        enabled: !page.dirty && page.scanQueue.canResume === true && (page.scanQueue.failed || 0) > 0
-                        onClicked: Mail.resumeLocalSpamQueue(account.currentIndex, true)
+                    QQC2.ProgressBar {
+                        Layout.fillWidth: true
+                        from: 0
+                        to: Math.max(1, card.job.total || 0)
+                        value: card.job.processed || 0
                     }
-                    QQC2.Button {
-                        text: "Discard queue"
-                        enabled: !page.scanQueue.running && !!page.scanQueue.jobId
-                        onClicked: {
-                            discardScan.chosenAccount = account.currentIndex
-                            discardScan.jobId = page.scanQueue.jobId
-                            discardScan.open()
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        text: (card.job.processed || 0) + "/" + (card.job.total || 0) + " processed"
+                            + " | pending " + (card.job.pending || 0) + " | failed " + (card.job.failed || 0)
+                            + " | skipped " + (card.job.skipped || 0)
+                        wrapMode: Text.Wrap
+                    }
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        text: "Spam " + (card.job.spam || 0) + " | ham " + (card.job.ham || 0)
+                            + " | unsure " + (card.job.unsure || 0) + " | moves queued " + (card.job.moves || 0)
+                        wrapMode: Text.Wrap
+                    }
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        visible: !card.job.running && !!card.job.blocked
+                        text: card.job.blocked || ""
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                    }
+                    RowLayout {
+                        visible: !card.job.invalidated && (card.job.waiting || card.job.pending > 0)
+                        QQC2.Label { text: "Priority" }
+                        QQC2.ComboBox {
+                            model: ["Low", "Normal", "High"]
+                            currentIndex: Number(card.job.priority) + 1
+                            enabled: !card.job.running
+                            onActivated: function(index) { Mail.prioritizeSpamJob(account.currentIndex, card.job.jobId, index - 1) }
                         }
                     }
-                }
-                QQC2.Label {
-                    Layout.fillWidth: true
-                    text: "Pending items survive restart. Resume requires the original saved settings; for a server scan, connect and open its source folder first. Saved scores, learning and journalled moves are never discarded with the scan queue. Only one unfinished manual scan per account."
-                    wrapMode: Text.Wrap
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+                        QQC2.Button {
+                            text: "Pause"
+                            enabled: (card.job.running || card.job.waiting) && !card.job.pausing
+                            onClicked: Mail.pauseLocalSpamQueue(account.currentIndex, card.job.jobId)
+                        }
+                        QQC2.Button {
+                            text: "Resume"
+                            enabled: !page.dirty && card.job.canResume === true && (card.job.pending || 0) > 0
+                            onClicked: Mail.resumeLocalSpamQueue(account.currentIndex, false, card.job.jobId)
+                        }
+                        QQC2.Button {
+                            text: "Retry failures"
+                            enabled: !page.dirty && card.job.canResume === true && (card.job.failed || 0) > 0
+                            onClicked: Mail.resumeLocalSpamQueue(account.currentIndex, true, card.job.jobId)
+                        }
+                        QQC2.Button {
+                            text: "Discard scan"
+                            enabled: !card.job.running && !!card.job.jobId
+                            onClicked: {
+                                discardScan.chosenAccount = account.currentIndex
+                                discardScan.jobId = card.job.jobId
+                                discardScan.open()
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -287,7 +304,8 @@ QQC2.ScrollView {
                 model: page.engines
                 delegate: ColumnLayout {
                     id: engineOptions
-                    required property var modelData
+                    required property int index
+                readonly property var job: (page.info.scanQueues || [])[index] || ({})
                     readonly property string engineId: modelData.value
                     readonly property bool installed: page.installed[engineId] === true
                     Layout.fillWidth: true
@@ -516,7 +534,8 @@ QQC2.ScrollView {
         Repeater {
             model: page.engines.concat([{label: "Combined (original policies)", value: "@combined"}])
             delegate: QQC2.Label {
-                required property var modelData
+                required property int index
+                readonly property var job: (page.info.scanQueues || [])[index] || ({})
                 readonly property var row: (page.accuracy.engines || ({}))[modelData.value] || ({})
                 function pct(value) { return value === undefined || value === null ? "n/a" : Number(value).toFixed(1) + "%" }
                 Layout.fillWidth: true
@@ -569,7 +588,8 @@ QQC2.ScrollView {
         Repeater {
             model: page.engines.filter(e => Array.from(page.info.engines || []).indexOf(e.value) >= 0)
             delegate: QQC2.Label {
-                required property var modelData
+                required property int index
+                readonly property var job: (page.info.scanQueues || [])[index] || ({})
                 readonly property var counts: page.stats[modelData.value] || ({})
                 Layout.fillWidth: true
                 text: counts.available === false ? modelData.label + ": training ledger unavailable; restore matching data"

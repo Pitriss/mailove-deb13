@@ -259,14 +259,33 @@ bool ensureSpamScanQueue(QSqlDatabase db)
 {
     if (!db.transaction()) return false;
     QSqlQuery q(db);
-    const bool ok = q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS spam_scan_jobs ("
-        "account TEXT PRIMARY KEY NOT NULL, job_id TEXT UNIQUE NOT NULL, folder TEXT NOT NULL,"
+    // 7a used account as the primary key. Rebuild only the parent table,
+    // keeping item identities, counters and the MOVE journal intact.
+    bool hasAccount = false, hasPriority = false;
+    if (!q.exec(QStringLiteral("PRAGMA table_info(spam_scan_jobs)"))) { db.rollback(); return false; }
+    while (q.next()) {
+        if (q.value(1).toString() == "account") hasAccount = true;
+        if (q.value(1).toString() == "priority") hasPriority = true;
+    }
+    if (q.lastError().isValid()) { db.rollback(); return false; }
+    q.finish();
+    const bool legacy = hasAccount && !hasPriority;
+    const bool ok = (!legacy || (
+        q.exec(QStringLiteral("DROP TRIGGER IF EXISTS spam_scan_item_insert"))
+        && q.exec(QStringLiteral("DROP TRIGGER IF EXISTS spam_scan_item_update"))
+        && q.exec(QStringLiteral("DROP TRIGGER IF EXISTS spam_scan_job_delete"))
+        && q.exec(QStringLiteral("ALTER TABLE spam_scan_jobs RENAME TO spam_scan_jobs_7a"))))
+        && q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS spam_scan_jobs ("
+        "account TEXT NOT NULL, job_id TEXT UNIQUE NOT NULL, folder TEXT NOT NULL,"
         "config TEXT NOT NULL, selected INTEGER NOT NULL, unread_only INTEGER NOT NULL, cached_only INTEGER NOT NULL,"
         "created_at INTEGER NOT NULL, invalidated INTEGER NOT NULL DEFAULT 0,"
         "imap INTEGER NOT NULL DEFAULT 0, imap_validity TEXT NOT NULL DEFAULT '',"
         "total INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 0,"
         "spam INTEGER NOT NULL DEFAULT 0, ham INTEGER NOT NULL DEFAULT 0, unsure INTEGER NOT NULL DEFAULT 0,"
-        "failed INTEGER NOT NULL DEFAULT 0, skipped INTEGER NOT NULL DEFAULT 0, moves INTEGER NOT NULL DEFAULT 0)"))
+        "failed INTEGER NOT NULL DEFAULT 0, skipped INTEGER NOT NULL DEFAULT 0, moves INTEGER NOT NULL DEFAULT 0,"
+        "priority INTEGER NOT NULL DEFAULT 0 CHECK(priority BETWEEN -1 AND 1), PRIMARY KEY(account,folder))"))
+        && (!legacy || (q.exec(QStringLiteral("INSERT INTO spam_scan_jobs SELECT *,0 FROM spam_scan_jobs_7a"))
+            && q.exec(QStringLiteral("DROP TABLE spam_scan_jobs_7a"))))
         && q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS spam_scan_items ("
         "job_id TEXT NOT NULL, scoped_folder TEXT NOT NULL, uid INTEGER NOT NULL, remote_id TEXT NOT NULL,"
         "ordinal INTEGER NOT NULL, outcome TEXT NOT NULL DEFAULT 'pending'"
@@ -296,7 +315,8 @@ bool ensureSpamScanQueue(QSqlDatabase db)
         " IFNULL(NULLIF(OLD.remote_id,''),CAST(OLD.uid AS TEXT))<>IFNULL(NULLIF(NEW.remote_id,''),CAST(NEW.uid AS TEXT)) BEGIN "
         "UPDATE spam_scan_items SET outcome='skipped' WHERE scoped_folder=OLD.folder AND uid=OLD.uid"
         " AND outcome IN ('pending','failed'); END"));
-    if (ok && db.commit()) return true;
+    // A crash before the atomic folder snapshot leaves only a reservation.
+    if (ok && q.exec(QStringLiteral("DELETE FROM spam_scan_jobs WHERE total=0")) && db.commit()) return true;
     db.rollback();
     return false;
 }
@@ -2125,39 +2145,68 @@ QList<MessageListModel::Header> MailStore::localSpamFolderCandidates(const QStri
     return rows;
 }
 
-QVariantMap MailStore::localSpamQueue(const QString &account) const
+static QVariantMap spamJobRow(const QSqlQuery &q)
 {
-    if (!m_db.isOpen() || account.isEmpty()) return {};
-    QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT job_id,folder,config,selected,unread_only,cached_only,created_at,invalidated,"
-        "total,pending,spam,ham,unsure,failed,skipped,moves,imap,imap_validity FROM spam_scan_jobs WHERE account=?"));
-    q.addBindValue(account);
-    if (!q.exec() || !q.next()) return {};
     QVariantMap out{{"jobId",q.value(0)}, {"folder",q.value(1)},
         {"config",QJsonDocument::fromJson(q.value(2).toByteArray()).toVariant()},
         {"selected",q.value(3).toBool()}, {"unreadOnly",q.value(4).toBool()}, {"cachedOnly",q.value(5).toBool()},
         {"createdAt",q.value(6)}, {"invalidated",q.value(7).toBool()}, {"total",q.value(8)},
         {"pending",q.value(9)}, {"spam",q.value(10)}, {"ham",q.value(11)}, {"unsure",q.value(12)},
         {"failed",q.value(13)}, {"skipped",q.value(14)}, {"moves",q.value(15)},
-        {"imap",q.value(16).toBool()}, {"imapValidity",q.value(17)}};
+        {"imap",q.value(16).toBool()}, {"imapValidity",q.value(17)}, {"priority",q.value(18)}};
     out.insert("processed", q.value(8).toLongLong() - q.value(9).toLongLong());
     return out;
 }
 
+QVariantMap MailStore::localSpamQueue(const QString &account, const QString &job) const
+{
+    if (!m_db.isOpen() || account.isEmpty()) return {};
+    if (job.isEmpty()) return localSpamQueues(account).value(0).toMap();
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT job_id,folder,config,selected,unread_only,cached_only,created_at,invalidated,"
+        "total,pending,spam,ham,unsure,failed,skipped,moves,imap,imap_validity,priority FROM spam_scan_jobs WHERE account=? AND job_id=?"));
+    q.addBindValue(account);
+    q.addBindValue(job);
+    if (!q.exec() || !q.next()) return {};
+    return spamJobRow(q);
+}
+
+QVariantList MailStore::localSpamQueues(const QString &account) const
+{
+    QVariantList jobs;
+    if (!m_db.isOpen() || account.isEmpty()) return jobs;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT job_id,folder,config,selected,unread_only,cached_only,created_at,invalidated,"
+        "total,pending,spam,ham,unsure,failed,skipped,moves,imap,imap_validity,priority FROM spam_scan_jobs"
+        " WHERE account=? ORDER BY priority DESC,created_at,rowid"));
+    q.addBindValue(account);
+    if (q.exec()) while (q.next()) jobs.append(spamJobRow(q));
+    return jobs;
+}
+
+bool MailStore::prioritizeLocalSpamQueue(const QString &account, const QString &job, int priority)
+{
+    if (!m_db.isOpen() || job.isEmpty() || priority < -1 || priority > 1) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE spam_scan_jobs SET priority=? WHERE account=? AND job_id=? AND invalidated=0"));
+    q.addBindValue(priority); q.addBindValue(account); q.addBindValue(job);
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
 QString MailStore::createLocalSpamQueue(const QString &account, const QString &folder,
         const QList<MessageListModel::Header> &rows, const QVariantMap &config,
-        bool selected, bool unreadOnly, bool cachedOnly, bool imap, const QString &imapValidity)
+        bool selected, bool unreadOnly, bool cachedOnly, bool imap, const QString &imapValidity, bool reserveFolder)
 {
-    if (!m_db.isOpen() || account.isEmpty() || folder.isEmpty() || rows.isEmpty()
+    if (!m_db.isOpen() || account.isEmpty() || folder.isEmpty() || (reserveFolder ? selected || !rows.isEmpty() : rows.isEmpty())
         || !m_db.transaction()) return {};
     SlowGuard guard("createLocalSpamQueue");
     const QString job = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const bool ok = [&] {
         QSqlQuery q(m_db);
         // Never replace an unfinished or failed queue without explicit consent.
-        if (!q.prepare(QStringLiteral("DELETE FROM spam_scan_jobs WHERE account=?"
-            " AND pending=0 AND failed=0 AND invalidated=0"))) return false;
-        q.addBindValue(account);
+        if (!q.prepare(QStringLiteral("DELETE FROM spam_scan_jobs WHERE account=? AND folder=?"
+            " AND total>0 AND pending=0 AND failed=0 AND invalidated=0"))) return false;
+        q.addBindValue(account); q.addBindValue(folder);
         if (!q.exec() || !q.prepare(QStringLiteral("INSERT INTO spam_scan_jobs"
             "(account,job_id,folder,config,selected,unread_only,cached_only,created_at,imap,imap_validity) VALUES(?,?,?,?,?,?,?,?,?,?)"))) return false;
         q.addBindValue(account); q.addBindValue(job); q.addBindValue(folder);
@@ -2166,7 +2215,9 @@ QString MailStore::createLocalSpamQueue(const QString &account, const QString &f
         q.addBindValue(QDateTime::currentSecsSinceEpoch());
         q.addBindValue(imap ? 1 : 0);
         q.addBindValue(imapValidity.isEmpty() ? QStringLiteral("") : imapValidity);
-        if (!q.exec() || !q.prepare(QStringLiteral("INSERT OR IGNORE INTO spam_scan_items(job_id,scoped_folder,uid,remote_id,ordinal)"
+        if (!q.exec()) return false;
+        if (reserveFolder) return true;
+        if (!q.prepare(QStringLiteral("INSERT OR IGNORE INTO spam_scan_items(job_id,scoped_folder,uid,remote_id,ordinal)"
             " SELECT ?,folder,uid,IFNULL(NULLIF(remote_id,''),CAST(uid AS TEXT)),? FROM messages"
             " WHERE folder=? AND uid=? AND IFNULL(NULLIF(remote_id,''),CAST(uid AS TEXT))=?"
             " AND soft_deleted=0 AND (?=0 OR seen=0)"))) return false;
@@ -2187,12 +2238,33 @@ QString MailStore::createLocalSpamQueue(const QString &account, const QString &f
     return {};
 }
 
+bool MailStore::populateSpamFolderOn(QSqlDatabase db, const QString &account, const QString &folder, const QString &job)
+{
+    // One SQLite statement snapshots identities and updates all counters
+    // atomically. A cancelled or invalidated reservation cannot be revived.
+    QSqlQuery q(db);
+    if (!db.isOpen() || !q.prepare(QStringLiteral("INSERT INTO spam_scan_items(job_id,scoped_folder,uid,remote_id,ordinal)"
+        " SELECT j.job_id,m.folder,m.uid,IFNULL(NULLIF(m.remote_id,''),CAST(m.uid AS TEXT)),m.uid"
+        " FROM spam_scan_jobs j JOIN messages m ON m.folder=?"
+        " WHERE j.account=? AND j.folder=? AND j.job_id=? AND j.invalidated=0 AND j.total=0 AND j.selected=0"
+        " AND m.soft_deleted=0 AND m.uid>0 AND (j.unread_only=0 OR m.seen=0) ORDER BY m.uid"))) return false;
+    q.addBindValue(scopedIn(account, folder)); q.addBindValue(account);
+    q.addBindValue(folder); q.addBindValue(job);
+    return q.exec();
+}
+
 QList<MessageListModel::Header> MailStore::pendingLocalSpamQueue(const QString &account,
         const QString &job, bool *ok) const
 {
+    return pendingSpamOn(m_db, account, job, ok);
+}
+
+QList<MessageListModel::Header> MailStore::pendingSpamOn(QSqlDatabase db, const QString &account,
+        const QString &job, bool *ok)
+{
     if (ok) *ok = false;
-    if (!m_db.isOpen() || account.isEmpty() || job.isEmpty()) return {};
-    QSqlQuery q(m_db);
+    if (!db.isOpen() || account.isEmpty() || job.isEmpty()) return {};
+    QSqlQuery q(db);
     q.setForwardOnly(true);
     q.prepare(QStringLiteral("SELECT i.uid,i.remote_id FROM spam_scan_items i JOIN spam_scan_jobs j ON j.job_id=i.job_id"
         " WHERE j.account=? AND j.job_id=? AND j.invalidated=0 AND i.outcome='pending' ORDER BY i.ordinal"));
@@ -2264,7 +2336,7 @@ bool MailStore::invalidateLocalSpamQueue(const QString &account, const QString &
 {
     if (!m_db.isOpen() || account.isEmpty() || folder.isEmpty()) return false;
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("UPDATE spam_scan_jobs SET invalidated=1 WHERE account=? AND folder=? AND (pending>0 OR failed>0)"));
+    q.prepare(QStringLiteral("UPDATE spam_scan_jobs SET invalidated=1 WHERE account=? AND folder=? AND (total=0 OR pending>0 OR failed>0)"));
     q.addBindValue(account); q.addBindValue(folder);
     return q.exec();
 }

@@ -670,3 +670,21 @@ no new daemon. The initial snapshot still enumerates synchronized headers on
 the GUI thread (not MIME contents). Arrival-triggered scans and training keep
 their previous paths; multiple queued jobs per account, priorities and finer
 resource scheduling are reserved for later stages.
+
+### Local spam stage 7b: multiple folder scans
+
+Each account can retain one manual job per folder. New scans wait behind the
+running scan. Low, normal and high priorities apply to ready jobs, with FIFO
+within each priority. A change of priority does not interrupt an active batch.
+Settings > Spam filtering shows each job and allows pause, resume, retry and
+discard. Pause the running job before discarding it. Already recorded results
+and journalled moves survive discard. Failed items still require explicit retry.
+
+The upgrade preserves 7a jobs and their item identities at normal priority.
+A worker connection snapshots a folder in one atomic INSERT SELECT and loads
+pending identities off the GUI thread. Explicit message selection still uses
+the current view and saves those identities synchronously. A reservation with
+no committed snapshot is removed on startup. Completed snapshots, priorities
+and counters survive restart. Automatic dispatch is session-local. After a
+restart, open the source folder for a live scan and explicitly resume each
+wanted job. Account, settings and IMAP identity checks still apply.

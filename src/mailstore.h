@@ -196,13 +196,18 @@ public:
     QList<MessageListModel::Header> localSpamFolderCandidates(const QString &account,
                                                              const QString &folder, bool unreadOnly,
                                                              bool *ok = nullptr);
-    // Durable manual scan snapshot; one retained queue per account. No bodies
+    // Durable manual scan snapshot; one retained job per account and folder. No bodies
     // or training payloads are duplicated. Terminal outcomes are immutable
     // except explicit retry of failures.
-    QVariantMap localSpamQueue(const QString &account) const;
+    QVariantMap localSpamQueue(const QString &account, const QString &job = {}) const;
+    QVariantList localSpamQueues(const QString &account) const;
+    bool prioritizeLocalSpamQueue(const QString &account, const QString &job, int priority);
+    static bool populateSpamFolderOn(QSqlDatabase db, const QString &account, const QString &folder, const QString &job);
+    static QList<MessageListModel::Header> pendingSpamOn(QSqlDatabase db, const QString &account,
+        const QString &job, bool *ok);
     QString createLocalSpamQueue(const QString &account, const QString &folder,
         const QList<MessageListModel::Header> &rows, const QVariantMap &config,
-        bool selected, bool unreadOnly, bool cachedOnly, bool imap = false, const QString &imapValidity = {});
+        bool selected, bool unreadOnly, bool cachedOnly, bool imap = false, const QString &imapValidity = {}, bool reserveFolder = false);
     QList<MessageListModel::Header> pendingLocalSpamQueue(const QString &account,
         const QString &job, bool *ok = nullptr) const;
     bool localSpamQueueItemPending(const QString &account, const QString &job,

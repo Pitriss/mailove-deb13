@@ -1011,9 +1011,9 @@ Kirigami.ApplicationWindow {
         function refreshSpamActions() {
             canFindSpam = Mail.canFindLocalSpamInFolder(spamAccount, mailBox)
             spamScanRunning = Mail.localSpamFolderScanning(spamAccount, mailBox)
-            const queue = Mail.notificationAccountKey(Mail.currentAccount) === spamAccount
-                ? Mail.localSpamSettings(Mail.currentAccount).scanQueue : null
-            savedSpamScan = queue && queue.folder === mailBox ? queue : ({})
+            const jobs = Mail.notificationAccountKey(Mail.currentAccount) === spamAccount
+                ? Mail.localSpamSettings(Mail.currentAccount).scanQueues : []
+            savedSpamScan = Array.from(jobs || []).find(job => job.folder === mailBox) || ({})
         }
         function refreshRenameBlocked() {
             renameBlocked = Mail.folderRenameBlockedReason(mailBox)
@@ -1069,11 +1069,11 @@ Kirigami.ApplicationWindow {
         }
         QQC2.MenuItem {
             text: "Resume saved spam scan"
-            visible: !!folderMenu.savedSpamScan.unfinished && !folderMenu.spamScanRunning
+            visible: !!folderMenu.savedSpamScan.unfinished && !folderMenu.savedSpamScan.waiting && !folderMenu.spamScanRunning
             enabled: folderMenu.savedSpamScan.canResume === true && (folderMenu.savedSpamScan.pending || 0) > 0
             QQC2.ToolTip.visible: hovered && !!folderMenu.savedSpamScan.blocked
             QQC2.ToolTip.text: folderMenu.savedSpamScan.blocked || ""
-            onTriggered: Mail.resumeLocalSpamQueue(Mail.currentAccount, false)
+            onTriggered: Mail.resumeLocalSpamQueue(Mail.currentAccount, false, folderMenu.savedSpamScan.jobId)
         }
         QQC2.MenuItem {
             text: "Find spam in unread messages"
